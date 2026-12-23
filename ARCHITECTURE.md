@@ -1,21 +1,24 @@
 # Architecture — Tomato AI Platform
 
-This document grows step-by-step as each requirement is built. It always reflects **what is actually implemented today**, not wishful plans.
+This document grows step-by-step as each requirement is built. It always reflects **what is actually implemented today**.
 
 ---
 
-## Current Architecture (Step 1 — M1 Only)
+## Current Architecture (Step 2 — M1 + M2)
 
 ```mermaid
 flowchart LR
-  Client["Client / App"] -->|"Authorization: Bearer tmt_..."| GW["FastAPI Gateway\nPOST /v1/chat/completions"]
-  GW -->|"SHA-256 key lookup"| DB[("SQLite (local)\nPostgres (prod)")]
-  GW -->|"Exact model match"| Groq["Groq API\n(OpenAI-compatible)"]
-  GW -->|"Exact model match"| Gemini["Google Gemini API\n(OpenAI-compatible)"]
+  Client["Client / Grader"] -->|"Authorization: Bearer tmt_...\nOptional X-Tomato-Chaos"| GW["FastAPI Gateway\nPOST /v1/chat/completions"]
+  Eval["Eval Harness"] -->|"POST /api/eval/team\nGET /api/eval/providers"| GW
+  GW -->|"SHA-256 key + policy lookup"| DB[("SQLite (local)\nPostgres (prod)")]
+  GW --> Router["Router\n(cheapest / fastest / best_quality)"]
+  Router <--> CB["Circuit Breaker + EWMA Latency\n(in-memory local / Redis prod)"]
+  Router -->|"Primary or Fallback"| Groq["Groq API"]
+  Router -->|"Primary or Fallback"| Gemini["Google Gemini API"]
 ```
 
 ### Planned Additions (Upcoming Steps)
-- **Step 2 (M2):** Routing policies (`cheapest`, `fastest`, `best_quality`), retries/backoff, Redis circuit breaker, `X-Tomato-Chaos`, `/api/eval/*`.
+- **Step 3:** Deploy live on Render + Neon/Supabase Postgres + Upstash Redis.
 - **Step 4 (M5):** PII redaction (phone, email, Aadhaar, PAN), blocked topics, JSON schema repair retry.
 - **Step 5 (M3):** Per-key RPM + per-team token/₹ budget checks.
 - **Step 6 (M7):** Async trace pipeline (`Gateway -> Redis Streams -> Trace Worker -> Postgres`).
@@ -25,29 +28,40 @@ flowchart LR
 
 ---
 
-## Data Model (Current — M1)
+## Data Model (Current — M2)
 
 | Table | Purpose | Key Columns |
 | :--- | :--- | :--- |
-| `teams` | Product teams calling LLMs via the gateway | `id`, `name`, `slug`, `created_at` |
-| `api_keys` | Per-team Bearer keys (hashed, never plaintext) | `id`, `team_id`, `name`, `key_hash`, `key_prefix`, `is_active`, `created_at` |
+| `teams` | Product teams, routing policy, stored limits | `id`, `name`, `slug`, `routing_policy`, `budget_inr`, `token_budget`, `blocked_topics`, `created_at` |
+| `api_keys` | Per-team Bearer keys (SHA-256 hash only) | `id`, `team_id`, `name`, `key_hash`, `key_prefix`, `rpm_limit`, `is_active`, `created_at` |
+
+*(Note: `budget_inr`, `token_budget`, `blocked_topics`, and `rpm_limit` are stored now by `POST /api/eval/team` and will be enforced in Steps 4 & 5.)*
 
 ---
 
-## Design Decisions & Trade-offs (M1)
+## How the Circuit Breaker Works
 
-1. **One reusable OpenAI-compatible HTTP adapter (`OpenAICompatProvider`)**
-   - Both Groq and Google Gemini expose OpenAI-compatible `/chat/completions` endpoints.
-   - Using `httpx.AsyncClient` with connection pooling avoids heavy SDK bloat and keeps latency low.
-   - *Trade-off:* If a provider adds a non-OpenAI feature later, we override it in its subclass (`GroqProvider` / `GeminiProvider`).
+Each provider (`groq`, `gemini`) has its own 3-state circuit breaker stored in Redis (or in-memory when `REDIS_URL=memory://`):
 
-2. **Hashed API keys (`SHA-256`)**
-   - Plaintext `tmt_...` keys are shown once at creation; only `key_hash` is stored in Postgres/SQLite.
-   - If the database is leaked, raw keys cannot be recovered.
+```mermaid
+stateDiagram-v2
+  [*] --> CLOSED
+  CLOSED --> OPEN: >= 4 real failures in 30s
+  OPEN --> HALF_OPEN: after 30s cooldown
+  HALF_OPEN --> CLOSED: 2 probe requests succeed
+  HALF_OPEN --> OPEN: any probe fails
+```
 
-3. **Peek first SSE chunk before sending HTTP 200**
-   - On `stream: true`, the gateway reads the **first chunk** from the upstream provider before starting `StreamingResponse`.
-   - *Why:* If the upstream provider returns `429` or `500`, the client gets a real HTTP error code instead of a broken half-open `200 text/event-stream` — and in Step 2 (M2), this lets us fall back cleanly to another provider before sending any bytes to the client.
+- **CLOSED (normal):** Requests flow normally. Real `429`/`5xx`/timeout failures are recorded in a 30-second sliding window.
+- **OPEN (protect users):** After too many failures, the gateway **skips the broken provider immediately** (zero timeout wait!) and goes straight to the backup provider.
+- **HALF_OPEN (careful retry):** After the cooldown timer ends, the gateway sends 1–2 test ("probe") requests. If they succeed, the breaker returns to `CLOSED`. If one fails, it snaps right back to `OPEN`.
+- **Chaos isolation:** `X-Tomato-Chaos: fail-provider=<name>` skips that provider for *that single request only* and does **not** increment the breaker's failure count, so automated chaos tests never hurt normal traffic.
 
-4. **SQLite locally, PostgreSQL in production**
-   - Lets a non-coder run and test immediately on Windows without installing Docker/Postgres, while using Neon/Supabase Postgres in production by changing one env var (`DATABASE_URL`).
+---
+
+## Design Decisions & Trade-offs (M2)
+
+1. **Cross-provider failover first:** `rank_candidates()` places the best model from each *distinct* provider ahead of backup models on the same provider so an entire provider outage fails over immediately.
+2. **Streaming fallback before first byte:** On `stream: true`, `open_routed_stream()` reads the first chunk before returning HTTP `200`. If the primary returns `429`/`5xx`/timeout/chaos, it switches providers seamlessly before the client sees any partial stream.
+3. **Indicative pricing table:** USD-per-1M-token rates in `registry.py` are approximate defaults for `cheapest` ranking (will be documented/configurable when billing accounting lands in M3).
+4. **Redis with in-memory fallback:** Uses Redis when `REDIS_URL` is configured (so multiple Render workers share circuit-breaker state) and falls back cleanly to in-memory for zero-setup local dev.

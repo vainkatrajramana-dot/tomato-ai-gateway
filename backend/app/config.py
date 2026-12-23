@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     app_name: str = "Tomato AI Platform"
 
     database_url: str = "sqlite+aiosqlite:///./tomato.db"
+    redis_url: str = "memory://"
 
     # Real LLM providers (keys come ONLY from environment variables)
     groq_api_key: str = ""
@@ -30,12 +31,26 @@ class Settings(BaseSettings):
     gemini_fast_model: str = "gemini-3.5-flash-lite"
     gemini_quality_model: str = "gemini-3.8-flash"
 
+    # M2 Resilience & Circuit Breaker
     request_timeout_sec: float = 30.0
+    max_retries_per_provider: int = 1
+    circuit_breaker_failure_threshold: int = 4
+    circuit_breaker_window_sec: int = 30
+    circuit_breaker_cooldown_sec: int = 30
+    circuit_breaker_half_open_probes: int = 2
+
+    # Required automated eval test hooks (POST /api/eval/team, GET /api/eval/providers)
+    enable_eval_hooks: bool = True
+
     usd_to_inr: float = 84.0
 
     @property
     def is_postgres(self) -> bool:
         return self.database_url.startswith("postgresql")
+
+    @property
+    def uses_redis(self) -> bool:
+        return bool(self.redis_url) and not self.redis_url.startswith("memory://")
 
 
 @lru_cache(maxsize=1)

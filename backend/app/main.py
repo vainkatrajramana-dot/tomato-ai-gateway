@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Dict, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,20 +16,26 @@ from app.config import get_settings
 from app.db import get_db, init_db
 from app.models import ApiKey, Team
 from app.providers.base import ProviderError
-from app.providers.registry import get_provider_registry
-from app.security import hash_api_key
+from app.providers.registry import get_provider_registry, normalize_policy
+from app.router import open_routed_stream, route_chat_completion
+from app.security import generate_api_key, hash_api_key
+from app.state_store import get_state_store
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await init_db()
+    await get_state_store().init()
     yield
 
 
 app = FastAPI(
-    title="Tomato AI Platform — Gateway (M1)",
-    description="OpenAI-compatible LLM gateway with per-team API keys, streaming SSE, and tool calls.",
-    version="0.1.0",
+    title="Tomato AI Platform — Gateway (M1 + M2)",
+    description=(
+        "OpenAI-compatible LLM gateway with per-team API keys, streaming SSE, tool calls, "
+        "policy routing, retries/backoff, circuit breaker, chaos hook, and eval hooks."
+    ),
+    version="0.2.0",
     lifespan=lifespan,
 )
 
@@ -70,42 +78,115 @@ async def authenticate_api_key(
     return team, api_key
 
 
+def _require_eval_hooks() -> None:
+    if not get_settings().enable_eval_hooks:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": {"message": "Eval hooks are disabled on this deployment."}},
+        )
+
+
+# ---------------------------------------------------------------------------
+# Health & Diagnostics
+# ---------------------------------------------------------------------------
 @app.get("/health")
 async def health() -> Dict[str, Any]:
-    """Health check showing configured real provider names (never leaks secrets)."""
+    """Health check showing configured provider names (never leaks secrets)."""
     registry = get_provider_registry()
+    state = get_state_store()
     return {
         "status": "ok",
-        "stage": "M1",
+        "stage": "M2",
         "configured_providers": registry.configured_providers(),
         "models_available": len(registry.models),
+        "state_backend": state.backend,
     }
 
 
+@app.get("/api/providers/status")
+async def providers_status() -> Dict[str, Any]:
+    """Show live circuit breaker state and EWMA latency per provider."""
+    registry = get_provider_registry()
+    state = get_state_store()
+    statuses = [await state.cb_status(p) for p in registry.configured_providers()]
+    return {"providers": statuses, "state_backend": state.backend}
+
+
+# ---------------------------------------------------------------------------
+# Required Automated Eval Test Hooks (gated by ENABLE_EVAL_HOOKS env flag)
+# ---------------------------------------------------------------------------
+class EvalTeamRequest(BaseModel):
+    name: Optional[str] = None
+    rpm: Optional[int] = Field(default=60, ge=1)
+    budget_inr: Optional[float] = Field(default=500.0, ge=0.0)
+    blocked_topics: Optional[List[str]] = None
+    routing_policy: Optional[str] = "cheapest"
+
+
+@app.post("/api/eval/team")
+async def eval_create_team(
+    body: Optional[EvalTeamRequest] = Body(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Required test hook: create a team with one API key and return {"api_key": "..."}."""
+    _require_eval_hooks()
+    req = body or EvalTeamRequest()
+    short_id = uuid.uuid4().hex[:8]
+    name = (req.name or f"eval-team-{short_id}").strip()
+    slug = f"eval-{short_id}"
+    policy = normalize_policy(req.routing_policy)
+
+    team = Team(
+        name=name,
+        slug=slug,
+        routing_policy=policy,
+        budget_inr=req.budget_inr if req.budget_inr is not None else 500.0,
+        blocked_topics=list(req.blocked_topics or []),
+    )
+    db.add(team)
+    await db.flush()
+
+    raw_key, key_hash, prefix = generate_api_key()
+    api_key = ApiKey(
+        team_id=team.id,
+        name="eval-key",
+        key_hash=key_hash,
+        key_prefix=prefix,
+        rpm_limit=req.rpm if req.rpm is not None else 60,
+    )
+    db.add(api_key)
+    await db.commit()
+
+    return {"api_key": raw_key}
+
+
+@app.get("/api/eval/providers")
+async def eval_list_providers() -> Dict[str, List[str]]:
+    """Required test hook: return exact provider names accepted by X-Tomato-Chaos."""
+    _require_eval_hooks()
+    return {"providers": get_provider_registry().configured_providers()}
+
+
+# ---------------------------------------------------------------------------
+# OpenAI-Compatible Data Plane (M1 + M2)
+# ---------------------------------------------------------------------------
 @app.get("/v1/models")
 async def list_models(
     _auth: tuple[Team, ApiKey] = Depends(authenticate_api_key),
 ) -> Dict[str, Any]:
-    """OpenAI-compatible list of models available behind this gateway."""
-    registry = get_provider_registry()
-    return {"object": "list", "data": registry.list_models_openai()}
+    return {"object": "list", "data": get_provider_registry().list_models_openai()}
 
 
 @app.post("/v1/chat/completions")
 async def chat_completions(
     payload: Dict[str, Any],
     auth: tuple[Team, ApiKey] = Depends(authenticate_api_key),
+    x_tomato_chaos: Optional[str] = Header(default=None, alias="X-Tomato-Chaos"),
 ):
-    """M1 OpenAI-compatible Chat Completions endpoint.
-
-    Supports:
-    - Non-streaming JSON responses
-    - Streaming SSE (`stream: true`) ending with `data: [DONE]`
-    - Tool calling (`tools` / `tool_choice`)
-    - Multiple real providers (`groq`, `gemini`) behind one API
+    """OpenAI-compatible Chat Completions with M2 policy routing, retries,
+    circuit breaker, automatic cross-provider fallback, and X-Tomato-Chaos support.
     """
-    _team, _api_key = auth
-    settings = get_settings()
+    team, _api_key = auth
     registry = get_provider_registry()
 
     messages = payload.get("messages")
@@ -125,46 +206,43 @@ async def chat_completions(
             status_code=503,
             content={
                 "error": {
-                    "message": "No LLM providers configured. Set GROQ_API_KEY and/or GEMINI_API_KEY in environment variables.",
+                    "message": "No LLM providers configured. Set GROQ_API_KEY and/or GEMINI_API_KEY.",
                     "type": "configuration_error",
                 }
             },
         )
 
-    requested_model = str(payload.get("model") or "").strip()
-    resolved = registry.resolve(requested_model)
-    if resolved is None:
-        available = [m["id"] for m in registry.list_models_openai()]
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": {
-                    "message": f"Unknown model '{requested_model}'. Available models: {available}. (Policy routing for 'auto' comes in Step 2 / M2.)",
-                    "type": "invalid_request_error",
-                }
-            },
-        )
-
-    adapter, model_name = resolved
+    # Unknown model names (including "auto") route by the team's policy.
+    requested_model = str(payload.get("model") or "auto").strip()
+    policy = normalize_policy(team.routing_policy)
     is_stream = bool(payload.get("stream", False))
 
     if is_stream:
         try:
-            it = adapter.stream_chat_completion(
-                payload, model_name, timeout_sec=settings.request_timeout_sec
-            ).__aiter__()
-            # Read the first chunk before returning HTTP 200 so upstream auth/5xx errors
-            # return a real HTTP error code instead of a broken SSE stream.
-            first_chunk = await it.__anext__()
-        except StopAsyncIteration:
-            return JSONResponse(
-                status_code=502,
-                content={"error": {"message": "Provider returned an empty stream.", "type": "provider_error"}},
+            (
+                provider,
+                model_name,
+                it,
+                first_chunk,
+                fallback_used,
+                chain,
+                chaos_triggered,
+            ) = await open_routed_stream(
+                payload=payload,
+                requested_model=requested_model,
+                policy=policy,
+                chaos_header=x_tomato_chaos,
             )
         except ProviderError as exc:
             return JSONResponse(
                 status_code=exc.status_code,
-                content={"error": {"message": exc.message, "type": exc.error_type, "provider": exc.provider}},
+                content={
+                    "error": {
+                        "message": exc.message,
+                        "type": exc.error_type,
+                        "provider": exc.provider,
+                    }
+                },
             )
 
         async def sse_generator() -> AsyncIterator[str]:
@@ -173,7 +251,14 @@ async def chat_completions(
                 async for chunk in it:
                     yield f"data: {json.dumps(chunk.data)}\n\n"
             except ProviderError as exc:
-                err_payload = {"error": {"message": exc.message, "type": exc.error_type, "provider": exc.provider}}
+                await get_state_store().cb_record_failure(provider, exc.message)
+                err_payload = {
+                    "error": {
+                        "message": exc.message,
+                        "type": exc.error_type,
+                        "provider": exc.provider,
+                    }
+                }
                 yield f"data: {json.dumps(err_payload)}\n\n"
             yield "data: [DONE]\n\n"
 
@@ -184,29 +269,46 @@ async def chat_completions(
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
-                "X-Tomato-Provider": adapter.name,
+                "X-Tomato-Policy": policy,
+                "X-Tomato-Provider": provider,
                 "X-Tomato-Model": model_name,
+                "X-Tomato-Fallback": str(fallback_used).lower(),
+                "X-Tomato-Fallback-Chain": ",".join(chain),
+                "X-Tomato-Chaos-Triggered": str(chaos_triggered).lower(),
             },
         )
 
     t0 = time.perf_counter()
     try:
-        result = await adapter.chat_completion(
-            payload, model_name, timeout_sec=settings.request_timeout_sec
+        outcome = await route_chat_completion(
+            payload=payload,
+            requested_model=requested_model,
+            policy=policy,
+            chaos_header=x_tomato_chaos,
         )
     except ProviderError as exc:
         return JSONResponse(
             status_code=exc.status_code,
-            content={"error": {"message": exc.message, "type": exc.error_type, "provider": exc.provider}},
+            content={
+                "error": {
+                    "message": exc.message,
+                    "type": exc.error_type,
+                    "provider": exc.provider,
+                }
+            },
         )
 
     total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return JSONResponse(
         status_code=200,
-        content=result.response_json,
+        content=outcome.result.response_json,
         headers={
-            "X-Tomato-Provider": result.provider,
-            "X-Tomato-Model": result.model,
+            "X-Tomato-Policy": policy,
+            "X-Tomato-Provider": outcome.result.provider,
+            "X-Tomato-Model": outcome.result.model,
+            "X-Tomato-Fallback": str(outcome.fallback_used).lower(),
+            "X-Tomato-Fallback-Chain": ",".join(outcome.fallback_chain),
+            "X-Tomato-Chaos-Triggered": str(outcome.chaos_triggered).lower(),
             "X-Tomato-Latency-Ms": str(total_ms),
         },
     )

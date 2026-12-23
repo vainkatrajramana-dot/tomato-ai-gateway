@@ -4,7 +4,7 @@ import datetime as dt
 import uuid
 from typing import List
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -26,6 +26,13 @@ class Team(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     slug: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    routing_policy: Mapped[str] = mapped_column(
+        String(32), default="cheapest"
+    )  # cheapest | fastest | best_quality
+    # Stored now for POST /api/eval/team; enforced in Step 4 (M5) and Step 5 (M3)
+    budget_inr: Mapped[float] = mapped_column(Float, default=500.0)
+    token_budget: Mapped[int] = mapped_column(Integer, default=1_000_000)
+    blocked_topics: Mapped[List[str]] = mapped_column(JSON, default=list)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
 
     api_keys: Mapped[List["ApiKey"]] = relationship(
@@ -45,6 +52,7 @@ class ApiKey(Base):
     name: Mapped[str] = mapped_column(String(120), default="default-key")
     key_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     key_prefix: Mapped[str] = mapped_column(String(20), nullable=False)
+    rpm_limit: Mapped[int] = mapped_column(Integer, default=60)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
 

@@ -14,8 +14,8 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 | ID | Requirement | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | **M1** | Gateway: `/v1/chat/completions`, SSE streaming, tool calls, 2+ real providers, per-team API keys | Verified live (with 1 note) | Groq (`openai/gpt-oss-20b`, `openai/gpt-oss-120b`) and Gemini (`gemini-3.5-flash-lite`) passed live chat, SSE streaming, and tool calls. `gemini-3.8-flash` returned upstream 504/503 ("high demand") during test — fallback comes in Step 2 (M2). |
-| **M2** | Routing policies (`cheapest`, `fastest`, `best_quality`), fallback, retries, circuit breaker, chaos header, test hooks | ⏳ Next | Step 2 |
-| **Deploy** | Live free-tier deployment (Render + Neon/Supabase Postgres + Upstash Redis) | ⏳ Pending | Step 3 |
+| **M2** | Routing policies (`cheapest`, `fastest`, `best_quality`), fallback, retries, circuit breaker, chaos header, test hooks | Verified live | Unit tests (11/11) + live Groq/Gemini chaos failover passed for both normal chat and SSE streaming. `POST /api/eval/team` stores `rpm`, `budget_inr`, and `blocked_topics` now; enforcement comes in Steps 4 (M5) & 5 (M3). |
+| **Deploy** | Live free-tier deployment (Render + Neon/Supabase Postgres + Upstash Redis) | Next | Step 3 |
 | **M5** | Guardrails (PII redaction, blocked topics, JSON schema repair retry) | ⏳ Pending | Step 4 |
 | **M3** | Budgets & rate limits (per-team ₹/tokens, per-key RPM, 429s) | ⏳ Pending | Step 5 |
 | **M7** | Observability (async trace pipeline + dashboard) | ⏳ Pending | Step 6 |
@@ -32,9 +32,10 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 - `POST /v1/chat/completions` — OpenAI-compatible API (`Authorization: Bearer <key>`, `stream: true`, `tools`)
 - `GET /v1/models` — list configured models (`Authorization: Bearer <key>`)
 - `GET /health` — health check and configured provider names (never returns secrets)
-- `X-Tomato-Chaos: fail-provider=<name>` — _(coming in Step 2)_
-- `POST /api/eval/team` — _(coming in Step 2)_
-- `GET /api/eval/providers` — _(coming in Step 2)_
+- `X-Tomato-Chaos: fail-provider=<name>` — forces that provider to fail for *that request only* and triggers fallback without opening the global circuit breaker
+- `POST /api/eval/team` — creates a team + 1 API key (`rpm`, `budget_inr`, `blocked_topics`, `routing_policy` optional) and returns `{"api_key": "..."}` (gated by `ENABLE_EVAL_HOOKS=true`)
+- `GET /api/eval/providers` — returns `{"providers": ["groq", "gemini"]}` matching chaos header names (gated by `ENABLE_EVAL_HOOKS=true`)
+- `GET /api/providers/status` — live circuit breaker state and rolling EWMA latency per provider
 
 ---
 
@@ -77,3 +78,4 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 | :--- | :--- | :--- | :--- |
 | 2026-12-23 | Antigravity (Gemini) | Planned simple free-tier architecture and built Step 1 (M1 Gateway: FastAPI app, Groq & Gemini adapters, per-team API key auth, SSE streaming, tool calls, unit tests, docs) | `pytest -v` (6/6 passed with `httpx.MockTransport`). |
 | 2026-12-23 | Antigravity (Gemini) | Updated models to `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `gemini-3.5-flash-lite`, `gemini-3.8-flash` and ran live Groq & Gemini tests | Live tests passed for chat, SSE stream, and tool calls on Groq + `gemini-3.5-flash-lite`; `gemini-3.8-flash` returned upstream 504/503 high demand. |
+| 2026-12-23 | Antigravity (Gemini) | Built Step 2 (M2: routing policies, retries w/ backoff, Redis/in-memory circuit breaker, `X-Tomato-Chaos`, `"model": "auto"`, `/api/eval/team`, `/api/eval/providers`) | `pytest -v` (11/11 passed) + live chaos tests passed for both `fail-provider=groq` and `fail-provider=gemini` across normal chat and SSE streaming. |
