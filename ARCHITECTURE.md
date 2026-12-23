@@ -59,9 +59,10 @@ stateDiagram-v2
 
 ---
 
-## Design Decisions & Trade-offs (M2)
+## Design Decisions & Trade-offs (M2 + Step 3 Deploy)
 
 1. **Cross-provider failover first:** `rank_candidates()` places the best model from each *distinct* provider ahead of backup models on the same provider so an entire provider outage fails over immediately.
 2. **Streaming fallback before first byte:** On `stream: true`, `open_routed_stream()` reads the first chunk before returning HTTP `200`. If the primary returns `429`/`5xx`/timeout/chaos, it switches providers seamlessly before the client sees any partial stream.
 3. **Indicative pricing table:** USD-per-1M-token rates in `registry.py` are approximate defaults for `cheapest` ranking (will be documented/configurable when billing accounting lands in M3).
 4. **Redis with in-memory fallback:** Uses Redis when `REDIS_URL` is configured (so multiple Render workers share circuit-breaker state) and falls back cleanly to in-memory for zero-setup local dev.
+5. **Neon Postgres URL normalization:** `normalize_database_url()` converts `postgres://`/`postgresql://` with `sslmode=require` into `postgresql+asyncpg://` with `connect_args={"ssl": True}` so Render + Neon free-tier persists data across restarts.

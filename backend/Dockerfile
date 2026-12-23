@@ -10,11 +10,7 @@ COPY requirements.txt requirements-prod.txt ./
 RUN pip install -r requirements.txt -r requirements-prod.txt
 
 COPY app ./app
-COPY workers ./workers
-COPY mcp_server.py ./mcp_server.py
 
-EXPOSE 8000
+EXPOSE 10000
 
-# Default runs unified Gateway + Control Plane + embedded trace/eval consumers.
-# In multi-service docker-compose, override CMD per service.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}"]
