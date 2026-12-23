@@ -22,13 +22,13 @@ class Settings(BaseSettings):
     # Real LLM providers (keys come ONLY from environment variables)
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
-    groq_fast_model: str = "llama-3.1-8b-instant"
-    groq_quality_model: str = "llama-3.3-70b-versatile"
+    groq_fast_model: str = "openai/gpt-oss-20b"
+    groq_quality_model: str = "openai/gpt-oss-120b"
 
     gemini_api_key: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
-    gemini_fast_model: str = "gemini-2.0-flash"
-    gemini_quality_model: str = "gemini-2.5-flash"
+    gemini_fast_model: str = "gemini-3.5-flash-lite"
+    gemini_quality_model: str = "gemini-3.8-flash"
 
     request_timeout_sec: float = 30.0
     usd_to_inr: float = 84.0

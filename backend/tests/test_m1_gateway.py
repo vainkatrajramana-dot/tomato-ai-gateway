@@ -173,13 +173,13 @@ async def test_health_hides_api_keys(gateway_client):
 
 async def test_rejects_missing_or_invalid_bearer_key(gateway_client):
     client, _ = gateway_client
-    r1 = await client.post("/v1/chat/completions", json={"model": "llama-3.1-8b-instant", "messages": [{"role": "user", "content": "hi"}]})
+    r1 = await client.post("/v1/chat/completions", json={"model": "openai/gpt-oss-20b", "messages": [{"role": "user", "content": "hi"}]})
     assert r1.status_code == 401
 
     r2 = await client.post(
         "/v1/chat/completions",
         headers={"Authorization": "Bearer tmt_wrong_key"},
-        json={"model": "llama-3.1-8b-instant", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "openai/gpt-oss-20b", "messages": [{"role": "user", "content": "hi"}]},
     )
     assert r2.status_code == 401
 
@@ -200,7 +200,7 @@ async def test_chat_completion_both_providers(gateway_client):
     r_groq = await client.post(
         "/v1/chat/completions",
         headers=headers,
-        json={"model": "llama-3.1-8b-instant", "messages": [{"role": "user", "content": "ping"}]},
+        json={"model": "openai/gpt-oss-20b", "messages": [{"role": "user", "content": "ping"}]},
     )
     assert r_groq.status_code == 200
     assert r_groq.headers["x-tomato-provider"] == "groq"
@@ -209,7 +209,7 @@ async def test_chat_completion_both_providers(gateway_client):
     r_gem = await client.post(
         "/v1/chat/completions",
         headers=headers,
-        json={"model": "gemini-2.0-flash", "messages": [{"role": "user", "content": "ping"}]},
+        json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "ping"}]},
     )
     assert r_gem.status_code == 200
     assert r_gem.headers["x-tomato-provider"] == "gemini"
@@ -223,7 +223,7 @@ async def test_streaming_sse(gateway_client):
         "/v1/chat/completions",
         headers={"Authorization": f"Bearer {api_key}"},
         json={
-            "model": "llama-3.1-8b-instant",
+            "model": "openai/gpt-oss-20b",
             "stream": True,
             "messages": [{"role": "user", "content": "stream please"}],
         },
@@ -241,7 +241,7 @@ async def test_tool_calling_forwarding(gateway_client):
         "/v1/chat/completions",
         headers={"Authorization": f"Bearer {api_key}"},
         json={
-            "model": "gemini-2.0-flash",
+            "model": "gemini-3.5-flash-lite",
             "messages": [{"role": "user", "content": "Check order ORD-42"}],
             "tools": [
                 {

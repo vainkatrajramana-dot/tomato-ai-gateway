@@ -13,7 +13,7 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 
 | ID | Requirement | Status | Notes |
 | :--- | :--- | :--- | :--- |
-| **M1** | Gateway: `/v1/chat/completions`, SSE streaming, tool calls, 2+ real providers, per-team API keys | 🟡 Built & unit-tested | Groq + Gemini adapters ready; verified with automated HTTP-transport tests. **Not yet tested with live Groq/Gemini API keys** (add keys to `.env`). |
+| **M1** | Gateway: `/v1/chat/completions`, SSE streaming, tool calls, 2+ real providers, per-team API keys | Verified live (with 1 note) | Groq (`openai/gpt-oss-20b`, `openai/gpt-oss-120b`) and Gemini (`gemini-3.5-flash-lite`) passed live chat, SSE streaming, and tool calls. `gemini-3.8-flash` returned upstream 504/503 ("high demand") during test — fallback comes in Step 2 (M2). |
 | **M2** | Routing policies (`cheapest`, `fastest`, `best_quality`), fallback, retries, circuit breaker, chaos header, test hooks | ⏳ Next | Step 2 |
 | **Deploy** | Live free-tier deployment (Render + Neon/Supabase Postgres + Upstash Redis) | ⏳ Pending | Step 3 |
 | **M5** | Guardrails (PII redaction, blocked topics, JSON schema repair retry) | ⏳ Pending | Step 4 |
@@ -75,4 +75,5 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 
 | Date | Tool / Assistant | What it was used for | Verification |
 | :--- | :--- | :--- | :--- |
-| 2026-12-23 | Antigravity (Gemini) | Planned simple free-tier architecture and built Step 1 (M1 Gateway: FastAPI app, Groq & Gemini adapters, per-team API key auth, SSE streaming, tool calls, unit tests, docs) | `pytest -v` (unit tests with `httpx.MockTransport`). Live provider call test still pending user API keys. |
+| 2026-12-23 | Antigravity (Gemini) | Planned simple free-tier architecture and built Step 1 (M1 Gateway: FastAPI app, Groq & Gemini adapters, per-team API key auth, SSE streaming, tool calls, unit tests, docs) | `pytest -v` (6/6 passed with `httpx.MockTransport`). |
+| 2026-12-23 | Antigravity (Gemini) | Updated models to `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `gemini-3.5-flash-lite`, `gemini-3.8-flash` and ran live Groq & Gemini tests | Live tests passed for chat, SSE stream, and tool calls on Groq + `gemini-3.5-flash-lite`; `gemini-3.8-flash` returned upstream 504/503 high demand. |
