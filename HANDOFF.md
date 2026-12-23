@@ -2,7 +2,7 @@
 
 ## Current State
 - **Completed:** M1 (Gateway: `/v1/chat/completions`, SSE, tool calls, Groq + Gemini), M2 (routing policies, retries/backoff, circuit breaker, `X-Tomato-Chaos`, `"model": "auto"`, `/api/eval/team`, `/api/eval/providers`), and Step 3 deployment files (`backend/Dockerfile`, `render.yaml`, Neon `DATABASE_URL` SSL normalization).
-- **In Progress:** Step 3 — waiting for user to create free Neon Postgres, Upstash Redis, and Render web service, paste env vars, and share live URL for testing.
+- **In Progress:** Step 3 — Neon Postgres created (`singapore`); waiting for user to create Upstash Redis (`singapore`) and Render web service (`singapore`).
 - **Not Yet Built:** M5, M3, M7, M6, M4, M8, Admin UI.
 - **Not Yet Enforced:** `rpm`, `budget_inr`, `blocked_topics` are saved by `/api/eval/team` but enforced in Steps 4 (M5) & 5 (M3).
 
