@@ -2,10 +2,10 @@
 
 ## Current State
 - **Completed:** M1 (Gateway), M2 (routing, retries, circuit breaker, `X-Tomato-Chaos`, `"model": "auto"`, `/api/eval/*`), Step 3 (Live deploy at `https://tomato-ai-gateway-1egm.onrender.com`, Redis + Neon Postgres verified), M5 (verified live), M3 (verified live), **M7 (live: `trace_backend: "redis_streams"`, `/` 200, `/dashboard` & `/api/metrics` 401 without password; 4 live test requests sent under `M7-Live-Check` — user should refresh `/dashboard` to confirm 4 traces saved)**, **M6 (Prompt Registry & Background Evals: versioned prompts w/ `{{variables}}`, promote live w/o redeploy, eval datasets, background v1 vs v2 across 2 models on accuracy/latency/cost)**, **M8 (local refund-resolution agent: gateway-backed tools, mock orders, web page, dashboard traces; 28/28 tests pass)**.
-- **In Progress:** Ready for Step 8 (**M4: Semantic Cache** — embedding-based, configurable threshold & TTL, team isolation, hit-rate metric).
-- **Not Yet Confirmed:** Exact trace count on live `/dashboard` (protected by user's `DASHBOARD_PASSWORD`). Live M6 test pending Render deploy of this push.
+- **Blocked:** M4 is not started because the live M8 agent endpoint returned HTTP 500 twice; M6 live checks passed.
+- **Live verification (2026-12-24):** M6 created prompt versions 1 and 2, completed a 4-comparison eval on two models with 0 provider errors, and promoted v2. M8 page returned 200; two agent requests returned 500, with one successful gateway trace confirmed.
+- **Live test artifacts:** Three M8 eval teams and the temporary M6 prompt, dataset, and run were left intact. The TMT-1001 mock refund state is uncertain after its failed HTTP request.
 - **Not Yet Built:** M4.
-- **Not Yet Confirmed:** M8 live deployment; local integration tests cover gateway tool calls and dashboard traces.
 
 ## Exact Contracts Kept
 - `POST /v1/chat/completions` (`Authorization: Bearer`, `stream: true`, `tools`, `"model": "auto"`)

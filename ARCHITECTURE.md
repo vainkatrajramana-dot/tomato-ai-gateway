@@ -4,7 +4,9 @@ This document grows step-by-step as each requirement is built. It always reflect
 
 ---
 
-## Current Architecture (M1–M8 implemented; M4 pending)
+## Current Architecture (M1–M8 implemented locally; M4 pending)
+
+**Live verification (2026-12-24):** M6 prompt versioning, a two-model eval, and promotion to v2 passed. M8 `/refund-agent` loads, but two refund-agent API requests returned HTTP 500; only the first gateway completion trace was confirmed.
 
 ```mermaid
 flowchart LR
