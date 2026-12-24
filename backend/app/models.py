@@ -29,9 +29,11 @@ class Team(Base):
     routing_policy: Mapped[str] = mapped_column(
         String(32), default="cheapest"
     )  # cheapest | fastest | best_quality
-    # Stored now for POST /api/eval/team; enforced in Step 4 (M5) and Step 5 (M3)
+    # M3 budgets & usage accounting (enforced in /v1/chat/completions)
     budget_inr: Mapped[float] = mapped_column(Float, default=500.0)
     token_budget: Mapped[int] = mapped_column(Integer, default=1_000_000)
+    spent_inr: Mapped[float] = mapped_column(Float, default=0.0)
+    spent_tokens: Mapped[int] = mapped_column(Integer, default=0)
     blocked_topics: Mapped[List[str]] = mapped_column(JSON, default=list)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
 

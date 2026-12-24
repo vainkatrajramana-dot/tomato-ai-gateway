@@ -13,8 +13,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.budgets import check_limits, record_usage
 from app.config import get_settings
-from app.db import get_db, init_db
+from app.db import AsyncSessionLocal, get_db, init_db
 from app.guardrails import (
     build_repair_messages,
     check_blocked_topics,
@@ -39,12 +40,12 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Tomato AI Platform — Gateway (M1 + M2 + M5)",
+    title="Tomato AI Platform — Gateway (M1 + M2 + M5 + M3)",
     description=(
         "OpenAI-compatible LLM gateway with per-team API keys, streaming SSE, tool calls, "
-        "policy routing, retries/backoff, circuit breaker, chaos hook, guardrails, and eval hooks."
+        "policy routing, retries/backoff, circuit breaker, chaos hook, guardrails, budgets, and eval hooks."
     ),
-    version="0.3.0",
+    version="0.4.0",
     lifespan=lifespan,
 )
 
@@ -105,10 +106,11 @@ async def health() -> Dict[str, Any]:
     state = get_state_store()
     return {
         "status": "ok",
-        "stage": "M5",
+        "stage": "M3",
         "configured_providers": registry.configured_providers(),
         "models_available": len(registry.models),
         "state_backend": state.backend,
+        "db_backend": "postgres" if get_settings().is_postgres else "sqlite",
     }
 
 
@@ -128,6 +130,7 @@ class EvalTeamRequest(BaseModel):
     name: Optional[str] = None
     rpm: Optional[int] = Field(default=60, ge=1)
     budget_inr: Optional[float] = Field(default=500.0, ge=0.0)
+    token_budget: Optional[int] = Field(default=1_000_000, ge=0)
     blocked_topics: Optional[List[str]] = None
     routing_policy: Optional[str] = "cheapest"
 
@@ -150,6 +153,7 @@ async def eval_create_team(
         slug=slug,
         routing_policy=policy,
         budget_inr=req.budget_inr if req.budget_inr is not None else 500.0,
+        token_budget=req.token_budget if req.token_budget is not None else 1_000_000,
         blocked_topics=list(req.blocked_topics or []),
     )
     db.add(team)
@@ -186,16 +190,32 @@ async def list_models(
     return {"object": "list", "data": get_provider_registry().list_models_openai()}
 
 
+@app.get("/api/usage")
+async def get_team_usage(
+    auth: tuple[Team, ApiKey] = Depends(authenticate_api_key),
+) -> Dict[str, Any]:
+    """Return authenticated team's exact token/INR usage and configured limits."""
+    team, api_key = auth
+    return {
+        "team": team.name,
+        "routing_policy": team.routing_policy,
+        "spent_tokens": team.spent_tokens,
+        "token_budget": team.token_budget,
+        "spent_inr": round(team.spent_inr, 6),
+        "budget_inr": team.budget_inr,
+        "rpm_limit": api_key.rpm_limit,
+    }
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(
     payload: Dict[str, Any],
     auth: tuple[Team, ApiKey] = Depends(authenticate_api_key),
+    db: AsyncSession = Depends(get_db),
     x_tomato_chaos: Optional[str] = Header(default=None, alias="X-Tomato-Chaos"),
 ):
-    """OpenAI-compatible Chat Completions with M2 policy routing, retries,
-    circuit breaker, automatic cross-provider fallback, and X-Tomato-Chaos support.
-    """
-    team, _api_key = auth
+    """OpenAI-compatible Chat Completions with M2 routing, M5 guardrails, and M3 limits."""
+    team, api_key = auth
     registry = get_provider_registry()
 
     messages = payload.get("messages")
@@ -219,6 +239,20 @@ async def chat_completions(
                     "type": "configuration_error",
                 }
             },
+        )
+
+    # M3 Budgets & Rate Limits: enforce per-team budgets and per-key RPM before calling providers.
+    decision = await check_limits(team, api_key)
+    if not decision.allowed:
+        return JSONResponse(
+            status_code=decision.status_code,
+            content={
+                "error": {
+                    "message": decision.message,
+                    "type": decision.error_type,
+                }
+            },
+            headers={"Retry-After": str(decision.retry_after_sec)},
         )
 
     # M5 Guardrail 1: Redact PII (phone, email, Aadhaar, PAN) BEFORE provider call and logging.
@@ -303,9 +337,15 @@ async def chat_completions(
             )
 
         async def sse_generator() -> AsyncIterator[str]:
+            prompt_tokens = int(first_chunk.prompt_tokens or 0)
+            completion_tokens = int(first_chunk.completion_tokens or 0)
             yield f"data: {json.dumps(first_chunk.data)}\n\n"
             try:
                 async for chunk in it:
+                    if chunk.prompt_tokens:
+                        prompt_tokens = max(prompt_tokens, int(chunk.prompt_tokens))
+                    if chunk.completion_tokens:
+                        completion_tokens = max(completion_tokens, int(chunk.completion_tokens))
                     yield f"data: {json.dumps(chunk.data)}\n\n"
             except ProviderError as exc:
                 await get_state_store().cb_record_failure(provider, exc.message)
@@ -317,6 +357,18 @@ async def chat_completions(
                     }
                 }
                 yield f"data: {json.dumps(err_payload)}\n\n"
+            finally:
+                # Record exact provider-reported streaming usage using a fresh DB session.
+                cost_inr = registry.calculate_cost_inr(
+                    provider, model_name, prompt_tokens, completion_tokens
+                )
+                try:
+                    async with AsyncSessionLocal() as usage_db:
+                        await record_usage(
+                            usage_db, team.id, prompt_tokens, completion_tokens, cost_inr
+                        )
+                except Exception as exc:
+                    logger.warning("Failed to record streaming usage for team=%s: %s", team.slug, exc)
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(
@@ -361,6 +413,16 @@ async def chat_completions(
             headers=guardrail_headers,
         )
 
+    # Accumulate exact provider token counts across initial call + optional repair retry.
+    total_prompt_tokens = int(outcome.result.prompt_tokens or 0)
+    total_completion_tokens = int(outcome.result.completion_tokens or 0)
+    total_cost_inr = registry.calculate_cost_inr(
+        outcome.result.provider,
+        outcome.result.model,
+        total_prompt_tokens,
+        total_completion_tokens,
+    )
+
     # M5 Guardrail 3: JSON-schema output validation with ONE automatic repair retry.
     schema_repaired = False
     if needs_schema_check:
@@ -390,6 +452,9 @@ async def chat_completions(
                     chaos_header=x_tomato_chaos,
                 )
             except ProviderError as exc:
+                await record_usage(
+                    db, team.id, total_prompt_tokens, total_completion_tokens, total_cost_inr
+                )
                 return JSONResponse(
                     status_code=exc.status_code,
                     content={
@@ -401,11 +466,22 @@ async def chat_completions(
                     },
                     headers={**guardrail_headers, "X-Tomato-Schema-Repaired": "true"},
                 )
+            total_prompt_tokens += int(outcome.result.prompt_tokens or 0)
+            total_completion_tokens += int(outcome.result.completion_tokens or 0)
+            total_cost_inr += registry.calculate_cost_inr(
+                outcome.result.provider,
+                outcome.result.model,
+                int(outcome.result.prompt_tokens or 0),
+                int(outcome.result.completion_tokens or 0),
+            )
             valid2, err2 = validate_json_schema_output(
                 outcome.result.response_json, response_format
             )
             schema_repaired = True
             if not valid2:
+                await record_usage(
+                    db, team.id, total_prompt_tokens, total_completion_tokens, total_cost_inr
+                )
                 return JSONResponse(
                     status_code=502,
                     content={
@@ -417,6 +493,10 @@ async def chat_completions(
                     headers={**guardrail_headers, "X-Tomato-Schema-Repaired": "true"},
                 )
 
+    await record_usage(
+        db, team.id, total_prompt_tokens, total_completion_tokens, total_cost_inr
+    )
+
     total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     resp_headers = {
         "X-Tomato-Policy": policy,
@@ -427,6 +507,10 @@ async def chat_completions(
         "X-Tomato-Chaos-Triggered": str(outcome.chaos_triggered).lower(),
         "X-Tomato-Latency-Ms": str(total_ms),
         "X-Tomato-Schema-Repaired": str(schema_repaired).lower(),
+        "X-Tomato-Prompt-Tokens": str(total_prompt_tokens),
+        "X-Tomato-Completion-Tokens": str(total_completion_tokens),
+        "X-Tomato-Total-Tokens": str(total_prompt_tokens + total_completion_tokens),
+        "X-Tomato-Cost-Inr": f"{total_cost_inr:.6f}",
         **guardrail_headers,
     }
 

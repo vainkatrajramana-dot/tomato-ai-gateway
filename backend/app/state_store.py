@@ -23,6 +23,7 @@ class StateStore:
         self._cb_state: Dict[str, Dict[str, Any]] = {}
         self._cb_failures: Dict[str, Deque[float]] = defaultdict(deque)
         self._ewma_latency: Dict[str, float] = {}
+        self._rpm_windows: Dict[str, Deque[float]] = defaultdict(deque)
         self._initialized = False
 
     async def init(self) -> None:
@@ -262,11 +263,56 @@ class StateStore:
                 pass
         return self._ewma_latency.get(provider, default)
 
+    # ------------------------------------------------------------------
+    # Per-key RPM Sliding Window (M3)
+    # ------------------------------------------------------------------
+    async def check_and_increment_rpm(
+        self, key_id: str, limit: int, window_sec: int = 60
+    ) -> Tuple[bool, int, int]:
+        """Return (allowed, current_count, retry_after_sec)."""
+        if limit <= 0:
+            return False, 0, window_sec
+        now = time.time()
+        cutoff = now - window_sec
+
+        if self._redis is not None:
+            try:
+                rkey = f"tomato:rpm:{key_id}"
+                pipe = self._redis.pipeline()
+                pipe.zremrangebyscore(rkey, "-inf", cutoff)
+                pipe.zcard(rkey)
+                _, count = await pipe.execute()
+                if int(count) >= limit:
+                    oldest = await self._redis.zrange(rkey, 0, 0, withscores=True)
+                    retry = (
+                        max(1, int(window_sec - (now - oldest[0][1])))
+                        if oldest
+                        else window_sec
+                    )
+                    return False, int(count), retry
+                pipe = self._redis.pipeline()
+                pipe.zadd(rkey, {f"{now}:{time.monotonic_ns()}": now})
+                pipe.expire(rkey, window_sec + 5)
+                await pipe.execute()
+                return True, int(count) + 1, 0
+            except Exception as exc:
+                logger.warning("Redis RPM error (%s); using memory fallback", exc)
+
+        dq = self._rpm_windows[key_id]
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+        if len(dq) >= limit:
+            retry = max(1, int(window_sec - (now - dq[0])))
+            return False, len(dq), retry
+        dq.append(now)
+        return True, len(dq), 0
+
     def reset_all(self) -> None:
         """Helper for unit tests."""
         self._cb_state.clear()
         self._cb_failures.clear()
         self._ewma_latency.clear()
+        self._rpm_windows.clear()
 
 
 _state_store: Optional[StateStore] = None

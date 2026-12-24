@@ -120,6 +120,14 @@ class ProviderRegistry:
 
         return ordered
 
+    def calculate_cost_inr(
+        self, provider: str, model: str, prompt_tokens: int, completion_tokens: int
+    ) -> float:
+        spec = self.lookup_model(model)
+        if spec is None:
+            spec = ModelSpec(provider, model, 0.15, 0.60, 2, 2)
+        return spec.cost_inr(prompt_tokens, completion_tokens, self._settings.usd_to_inr)
+
     def list_models_openai(self) -> List[Dict]:
         return [
             {"id": m.model, "object": "model", "owned_by": m.provider}

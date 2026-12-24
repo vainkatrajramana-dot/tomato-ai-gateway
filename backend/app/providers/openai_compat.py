@@ -161,7 +161,7 @@ class OpenAICompatProvider(ProviderAdapter):
                         chunk_json = json.loads(raw)
                     except json.JSONDecodeError:
                         continue
-                    usage = chunk_json.get("usage") or {}
+                    usage = chunk_json.get("usage") or (chunk_json.get("x_groq") or {}).get("usage") or {}
                     delta_text = ""
                     choices = chunk_json.get("choices") or []
                     if choices:

@@ -4,14 +4,15 @@ This document grows step-by-step as each requirement is built. It always reflect
 
 ---
 
-## Current Architecture (Step 4 — M1 + M2 + M5 Live on Render)
+## Current Architecture (Step 5 — M1 + M2 + M5 + M3 Live on Render)
 
 ```mermaid
 flowchart LR
   Client["Client / Grader"] -->|"Authorization: Bearer tmt_...\nOptional X-Tomato-Chaos"| GW["FastAPI Gateway\nPOST /v1/chat/completions"]
   Eval["Eval Harness"] -->|"POST /api/eval/team\nGET /api/eval/providers"| GW
-  GW -->|"SHA-256 key + policy lookup"| DB[("SQLite (local)\nPostgres (prod)")]
-  GW --> Guard["M5 Guardrails\nPII Redact + Blocked Topics"]
+  GW -->|"SHA-256 key + policy + budget"| DB[("SQLite (local)\nNeon Postgres (prod)")]
+  GW --> Limits["M3 Limits & Budgets\nRPM (Redis) + INR/Token Caps"]
+  Limits --> Guard["M5 Guardrails\nPII Redact + Blocked Topics"]
   Guard --> Router["Router\n(cheapest / fastest / best_quality)"]
   Router <--> CB["Circuit Breaker + EWMA Latency\n(in-memory local / Redis prod)"]
   Router -->|"Primary or Fallback"| Groq["Groq API"]
@@ -37,7 +38,7 @@ flowchart LR
 | `teams` | Product teams, routing policy, stored limits | `id`, `name`, `slug`, `routing_policy`, `budget_inr`, `token_budget`, `blocked_topics`, `created_at` |
 | `api_keys` | Per-team Bearer keys (SHA-256 hash only) | `id`, `team_id`, `name`, `key_hash`, `key_prefix`, `rpm_limit`, `is_active`, `created_at` |
 
-*(Note: `budget_inr`, `token_budget`, `blocked_topics`, and `rpm_limit` are stored now by `POST /api/eval/team` and will be enforced in Steps 4 & 5.)*
+*(Note: `budget_inr`, `token_budget`, `spent_inr`, `spent_tokens`, `blocked_topics`, and `rpm_limit` are all enforced on `/v1/chat/completions` as of Step 5.)*
 
 ---
 
@@ -70,3 +71,4 @@ stateDiagram-v2
 5. **Neon Postgres URL normalization:** `normalize_database_url()` converts `postgres://`/`postgresql://` with `sslmode=require` into `postgresql+asyncpg://` with `connect_args={"ssl": True}` so Render + Neon free-tier persists data across restarts.
 6. **M5 Guardrails before provider & logs:** PII (phone, email, Aadhaar via Verhoeff/context, PAN) is scrubbed into `[REDACTED_*]` placeholders before logging or forwarding upstream. `blocked_topics` returns HTTP `403` before any LLM call.
 7. **Streaming + `json_schema` buffering:** Normal streams pass chunks through live. When `response_format.type == "json_schema"` is sent with `stream: true`, the gateway buffers the JSON response so invalid JSON can be repaired (1 retry max) before emitting valid SSE chunks. For Groq, `json_schema` is downgraded to `json_object` upstream while the gateway enforces full JSON-schema validation.
+8. **M3 Budgets & Streaming Usage:** Budgets are checked before consuming an RPM slot (`429` with `Retry-After`). Token counts come strictly from provider responses (including Groq's `x_groq.usage` on streams and both calls during a schema repair retry), written atomically via SQL `UPDATE`. Streaming writes usage with a fresh `AsyncSessionLocal()` in `finally:` so the closed request session is never reused.

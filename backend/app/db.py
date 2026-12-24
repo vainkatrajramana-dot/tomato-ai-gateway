@@ -73,6 +73,8 @@ def _add_missing_columns(sync_conn) -> None:
             "routing_policy": "VARCHAR(32) DEFAULT 'cheapest'",
             "budget_inr": "FLOAT DEFAULT 500.0",
             "token_budget": "INTEGER DEFAULT 1000000",
+            "spent_inr": "FLOAT DEFAULT 0.0",
+            "spent_tokens": "INTEGER DEFAULT 0",
             "blocked_topics": "JSON DEFAULT '[]'",
         },
         "api_keys": {
