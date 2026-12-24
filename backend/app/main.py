@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import logging
@@ -13,8 +14,9 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.budgets import check_limits, record_usage
 from app.config import get_settings
@@ -26,7 +28,13 @@ from app.guardrails import (
     redact_messages,
     validate_json_schema_output,
 )
-from app.models import ApiKey, Team
+from app.models import ApiKey, EvalDataset, EvalRun, Prompt, PromptVersion, Team
+from app.prompts_evals import (
+    execute_eval_run,
+    extract_variables,
+    promote_prompt_version,
+    render_template,
+)
 from app.providers.base import ProviderError
 from app.providers.registry import get_provider_registry, normalize_policy
 from app.router import open_routed_stream, route_chat_completion
@@ -205,7 +213,7 @@ async def health() -> Dict[str, Any]:
     traces = get_trace_pipeline()
     return {
         "status": "ok",
-        "stage": "M7",
+        "stage": "M6",
         "configured_providers": registry.configured_providers(),
         "models_available": len(registry.models),
         "state_backend": state.backend,
@@ -251,6 +259,314 @@ async def dashboard(
     state = get_state_store()
     providers = [await state.cb_status(p) for p in registry.configured_providers()]
     return render_dashboard_html(metrics, providers, get_trace_pipeline().backend)
+
+
+# ---------------------------------------------------------------------------
+# M6 Prompt Registry & Background Evals (password-protected)
+# ---------------------------------------------------------------------------
+class PromptCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    system_template: str = Field(min_length=1)
+    user_template: str = "{{input}}"
+    changelog: str = "Initial version"
+
+
+class PromptVersionRequest(BaseModel):
+    system_template: str = Field(min_length=1)
+    user_template: str = "{{input}}"
+    changelog: str = ""
+
+
+class PromoteRequest(BaseModel):
+    version: int = Field(ge=1)
+
+
+class EvalDatasetRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    cases: List[Dict[str, Any]] = Field(min_length=1)
+
+
+class EvalRunRequest(BaseModel):
+    prompt_name: str
+    dataset_name: str
+    versions: List[int] = Field(min_length=1)
+    models: List[str] = Field(min_length=1)
+
+
+def _serialize_prompt(p: Prompt) -> Dict[str, Any]:
+    return {
+        "name": p.name,
+        "description": p.description,
+        "active_version": p.active_version,
+        "versions": [
+            {
+                "version": v.version,
+                "system_template": v.system_template,
+                "user_template": v.user_template,
+                "variables": v.variables,
+                "changelog": v.changelog,
+                "is_active": v.is_active,
+                "created_at": v.created_at.isoformat() if v.created_at else "",
+            }
+            for v in p.versions
+        ],
+    }
+
+
+@app.post("/api/prompts", status_code=201)
+async def create_prompt(
+    req: PromptCreateRequest,
+    _user: str = Depends(require_dashboard_auth),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    existing = (
+        await db.execute(select(Prompt).where(Prompt.name == req.name))
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(status_code=409, detail=f"Prompt '{req.name}' already exists.")
+    vars_list = extract_variables(req.system_template, req.user_template)
+    prompt = Prompt(name=req.name, description=req.description, active_version=1)
+    db.add(prompt)
+    await db.flush()
+    db.add(
+        PromptVersion(
+            prompt_id=prompt.id,
+            version=1,
+            system_template=req.system_template,
+            user_template=req.user_template,
+            variables=vars_list,
+            changelog=req.changelog,
+            is_active=True,
+        )
+    )
+    await db.commit()
+    loaded = (
+        await db.execute(
+            select(Prompt).options(selectinload(Prompt.versions)).where(Prompt.id == prompt.id)
+        )
+    ).scalar_one()
+    return _serialize_prompt(loaded)
+
+
+@app.post("/api/prompts/{name}/versions", status_code=201)
+async def add_prompt_version(
+    name: str,
+    req: PromptVersionRequest,
+    _user: str = Depends(require_dashboard_auth),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    prompt = (
+        await db.execute(
+            select(Prompt).options(selectinload(Prompt.versions)).where(Prompt.name == name)
+        )
+    ).scalar_one_or_none()
+    if prompt is None:
+        raise HTTPException(status_code=404, detail=f"Prompt '{name}' not found.")
+    next_ver = max((v.version for v in prompt.versions), default=0) + 1
+    vars_list = extract_variables(req.system_template, req.user_template)
+    db.add(
+        PromptVersion(
+            prompt_id=prompt.id,
+            version=next_ver,
+            system_template=req.system_template,
+            user_template=req.user_template,
+            variables=vars_list,
+            changelog=req.changelog,
+            is_active=False,
+        )
+    )
+    prompt_id = prompt.id
+    await db.commit()
+    db.expire_all()
+    loaded = (
+        await db.execute(
+            select(Prompt).options(selectinload(Prompt.versions)).where(Prompt.id == prompt_id)
+        )
+    ).scalar_one()
+    return _serialize_prompt(loaded)
+
+
+@app.get("/api/prompts")
+async def list_prompts(
+    _user: str = Depends(require_dashboard_auth),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    prompts = (
+        await db.execute(select(Prompt).options(selectinload(Prompt.versions)))
+    ).scalars().all()
+    return {"prompts": [_serialize_prompt(p) for p in prompts]}
+
+
+@app.get("/api/prompts/{name}/active")
+async def get_active_prompt(
+    name: str,
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Fetch the currently live promoted version (zero redeploy)."""
+    prompt = (
+        await db.execute(
+            select(Prompt).options(selectinload(Prompt.versions)).where(Prompt.name == name)
+        )
+    ).scalar_one_or_none()
+    if prompt is None:
+        raise HTTPException(status_code=404, detail=f"Prompt '{name}' not found.")
+    ver = next((v for v in prompt.versions if v.is_active), None)
+    if ver is None:
+        raise HTTPException(status_code=404, detail=f"No active version for '{name}'.")
+    return {
+        "name": prompt.name,
+        "version": ver.version,
+        "system_template": ver.system_template,
+        "user_template": ver.user_template,
+        "variables": ver.variables,
+    }
+
+
+@app.post("/api/prompts/{name}/render")
+async def render_active_prompt(
+    name: str,
+    variables: Dict[str, Any] = Body(default_factory=dict),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Render the live active prompt version with supplied {{variables}}."""
+    prompt = (
+        await db.execute(
+            select(Prompt).options(selectinload(Prompt.versions)).where(Prompt.name == name)
+        )
+    ).scalar_one_or_none()
+    if prompt is None:
+        raise HTTPException(status_code=404, detail=f"Prompt '{name}' not found.")
+    ver = next((v for v in prompt.versions if v.is_active), None)
+    if ver is None:
+        raise HTTPException(status_code=404, detail=f"No active version for '{name}'.")
+    return {
+        "name": prompt.name,
+        "version": ver.version,
+        "system": render_template(ver.system_template, variables),
+        "user": render_template(ver.user_template, variables),
+    }
+
+
+@app.post("/api/prompts/{name}/promote")
+async def promote_prompt(
+    name: str,
+    req: PromoteRequest,
+    _user: str = Depends(require_dashboard_auth),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    try:
+        promoted = await promote_prompt_version(db, name, req.version)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    if promoted is None:
+        raise HTTPException(status_code=404, detail=f"Prompt '{name}' not found.")
+    return _serialize_prompt(promoted)
+
+
+@app.post("/api/evals/datasets", status_code=201)
+async def upsert_eval_dataset(
+    req: EvalDatasetRequest,
+    _user: str = Depends(require_dashboard_auth),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    ds = (
+        await db.execute(select(EvalDataset).where(EvalDataset.name == req.name))
+    ).scalar_one_or_none()
+    if ds is None:
+        ds = EvalDataset(name=req.name, description=req.description, cases=req.cases)
+        db.add(ds)
+    else:
+        ds.description = req.description
+        ds.cases = req.cases
+    await db.commit()
+    return {"name": ds.name, "description": ds.description, "case_count": len(ds.cases)}
+
+
+@app.get("/api/evals/datasets")
+async def list_eval_datasets(
+    _user: str = Depends(require_dashboard_auth),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    rows = (await db.execute(select(EvalDataset))).scalars().all()
+    return {
+        "datasets": [
+            {"name": d.name, "description": d.description, "case_count": len(d.cases or [])}
+            for d in rows
+        ]
+    }
+
+
+@app.post("/api/evals/runs", status_code=202)
+async def start_eval_run(
+    req: EvalRunRequest,
+    _user: str = Depends(require_dashboard_auth),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Queue a background eval run comparing prompt versions across models."""
+    run = EvalRun(
+        prompt_name=req.prompt_name,
+        dataset_name=req.dataset_name,
+        versions=req.versions,
+        models=req.models,
+        status="pending",
+    )
+    db.add(run)
+    await db.commit()
+    await db.refresh(run)
+    asyncio.create_task(execute_eval_run(run.id, AsyncSessionLocal))
+    return {"run_id": run.id, "status": run.status}
+
+
+@app.get("/api/evals/runs")
+async def list_eval_runs(
+    _user: str = Depends(require_dashboard_auth),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    rows = (
+        await db.execute(select(EvalRun).order_by(desc(EvalRun.created_at)).limit(25))
+    ).scalars().all()
+    return {
+        "runs": [
+            {
+                "run_id": r.id,
+                "prompt_name": r.prompt_name,
+                "dataset_name": r.dataset_name,
+                "versions": r.versions,
+                "models": r.models,
+                "status": r.status,
+                "summary": r.summary,
+                "created_at": r.created_at.isoformat() if r.created_at else "",
+                "completed_at": r.completed_at.isoformat() if r.completed_at else None,
+            }
+            for r in rows
+        ]
+    }
+
+
+@app.get("/api/evals/runs/{run_id}")
+async def get_eval_run(
+    run_id: str,
+    _user: str = Depends(require_dashboard_auth),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    r = (await db.execute(select(EvalRun).where(EvalRun.id == run_id))).scalar_one_or_none()
+    if r is None:
+        raise HTTPException(status_code=404, detail="Eval run not found.")
+    return {
+        "run_id": r.id,
+        "prompt_name": r.prompt_name,
+        "dataset_name": r.dataset_name,
+        "versions": r.versions,
+        "models": r.models,
+        "status": r.status,
+        "summary": r.summary,
+        "details": r.details,
+        "error_message": r.error_message,
+        "created_at": r.created_at.isoformat() if r.created_at else "",
+        "completed_at": r.completed_at.isoformat() if r.completed_at else None,
+    }
 
 
 # ---------------------------------------------------------------------------

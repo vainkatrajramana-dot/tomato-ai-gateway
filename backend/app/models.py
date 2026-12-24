@@ -4,7 +4,17 @@ import datetime as dt
 import uuid
 from typing import List
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -90,3 +100,70 @@ class Trace(Base):
     error_type: Mapped[str] = mapped_column(String(64), default="")
     sanitized_prompt_preview: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow, index=True)
+
+
+class Prompt(Base):
+    """M6 Versioned prompt registry entry (promote versions live without redeploy)."""
+
+    __tablename__ = "prompts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(120), unique=True, index=True, nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    active_version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
+
+    versions: Mapped[List["PromptVersion"]] = relationship(
+        back_populates="prompt",
+        cascade="all, delete-orphan",
+        order_by="PromptVersion.version.desc()",
+    )
+
+
+class PromptVersion(Base):
+    __tablename__ = "prompt_versions"
+    __table_args__ = (UniqueConstraint("prompt_id", "version", name="uq_prompt_version"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    prompt_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("prompts.id", ondelete="CASCADE"), index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    system_template: Mapped[str] = mapped_column(Text, nullable=False)
+    user_template: Mapped[str] = mapped_column(Text, default="{{input}}")
+    variables: Mapped[List[str]] = mapped_column(JSON, default=list)
+    changelog: Mapped[str] = mapped_column(Text, default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
+
+    prompt: Mapped["Prompt"] = relationship(back_populates="versions")
+
+
+class EvalDataset(Base):
+    """M6 Evaluation dataset holding input test cases and expected outputs."""
+
+    __tablename__ = "eval_datasets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(120), unique=True, index=True, nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    cases: Mapped[List[dict]] = mapped_column(JSON, default=list)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class EvalRun(Base):
+    """M6 Background eval job comparing prompt versions across models."""
+
+    __tablename__ = "eval_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    prompt_name: Mapped[str] = mapped_column(String(120), index=True, nullable=False)
+    dataset_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    versions: Mapped[List[int]] = mapped_column(JSON, default=list)
+    models: Mapped[List[str]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(32), default="pending")
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    details: Mapped[List[dict]] = mapped_column(JSON, default=list)
+    error_message: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
+    completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime, nullable=True)

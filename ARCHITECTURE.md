@@ -43,6 +43,8 @@ flowchart LR
 | `teams` | Product teams, routing policy, stored limits | `id`, `name`, `slug`, `routing_policy`, `budget_inr`, `token_budget`, `blocked_topics`, `created_at` |
 | `api_keys` | Per-team Bearer keys (SHA-256 hash only) | `id`, `team_id`, `name`, `key_hash`, `key_prefix`, `rpm_limit`, `is_active`, `created_at` |
 | `traces` | Sanitized per-request observability traces | `request_id`, `team_id`, `route_policy`, `resolved_provider`, `total_tokens`, `cost_inr`, `latency_ms`, `cache_hit`, `fallback_used`, `status_code`, `created_at` |
+| `prompts` & `prompt_versions` | Versioned prompts with `{{variables}}` & active flag | `name`, `active_version`, `version`, `system_template`, `user_template`, `variables`, `is_active` |
+| `eval_datasets` & `eval_runs` | Eval test cases & background v1-vs-v2 comparison results | `prompt_name`, `dataset_name`, `versions`, `models`, `status`, `summary`, `details` |
 
 *(Note: `budget_inr`, `token_budget`, `spent_inr`, `spent_tokens`, `blocked_topics`, and `rpm_limit` are all enforced on `/v1/chat/completions` as of Step 5.)*
 
