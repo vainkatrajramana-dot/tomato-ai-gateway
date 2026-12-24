@@ -1,20 +1,24 @@
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
+import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.budgets import check_limits, record_usage
 from app.config import get_settings
+from app.dashboard_html import render_dashboard_html, render_home_html
 from app.db import AsyncSessionLocal, get_db, init_db
 from app.guardrails import (
     build_repair_messages,
@@ -28,24 +32,33 @@ from app.providers.registry import get_provider_registry, normalize_policy
 from app.router import open_routed_stream, route_chat_completion
 from app.security import generate_api_key, hash_api_key
 from app.state_store import get_state_store
+from app.traces import compute_dashboard_metrics, get_trace_pipeline
 
 logger = logging.getLogger("tomato.gateway")
+_basic_auth = HTTPBasic(auto_error=False)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await init_db()
     await get_state_store().init()
-    yield
+    traces = get_trace_pipeline()
+    await traces.init()
+    traces.start_worker(AsyncSessionLocal)
+    try:
+        yield
+    finally:
+        await traces.stop_worker()
 
 
 app = FastAPI(
-    title="Tomato AI Platform — Gateway (M1 + M2 + M5 + M3)",
+    title="Tomato AI Platform — Gateway (M1 + M2 + M5 + M3 + M7)",
     description=(
         "OpenAI-compatible LLM gateway with per-team API keys, streaming SSE, tool calls, "
-        "policy routing, retries/backoff, circuit breaker, chaos hook, guardrails, budgets, and eval hooks."
+        "policy routing, retries/backoff, circuit breaker, chaos hook, guardrails, budgets, "
+        "async Redis Streams tracing, and observability dashboard."
     ),
-    version="0.4.0",
+    version="0.5.0",
     lifespan=lifespan,
 )
 
@@ -88,6 +101,25 @@ async def authenticate_api_key(
     return team, api_key
 
 
+def require_dashboard_auth(
+    credentials: Optional[HTTPBasicCredentials] = Depends(_basic_auth),
+) -> str:
+    """Protect /dashboard and /api/metrics with DASHBOARD_PASSWORD env variable."""
+    expected = get_settings().dashboard_password
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="DASHBOARD_PASSWORD is not configured on this server.",
+        )
+    if credentials is None or not secrets.compare_digest(credentials.password, expected):
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": 'Basic realm="Tomato AI Dashboard"'},
+        )
+    return credentials.username
+
+
 def _require_eval_hooks() -> None:
     if not get_settings().enable_eval_hooks:
         raise HTTPException(
@@ -96,21 +128,89 @@ def _require_eval_hooks() -> None:
         )
 
 
+def _emit_trace(
+    *,
+    request_id: str,
+    team: Team,
+    route_policy: str,
+    requested_model: str,
+    resolved_provider: str = "",
+    resolved_model: str = "",
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    cost_inr: float = 0.0,
+    latency_ms: float = 0.0,
+    cache_hit: bool = False,
+    fallback_used: bool = False,
+    chaos_triggered: bool = False,
+    schema_repaired: bool = False,
+    pii_redacted_count: int = 0,
+    blocked_topic: str = "",
+    is_stream: bool = False,
+    status_code: int = 200,
+    error_type: str = "",
+    sanitized_prompt_preview: str = "",
+) -> None:
+    """Publish a sanitized trace event asynchronously without blocking the request."""
+    get_trace_pipeline().publish_background(
+        {
+            "request_id": request_id,
+            "team_id": team.id,
+            "team_name": team.name,
+            "route_policy": route_policy,
+            "requested_model": requested_model,
+            "resolved_provider": resolved_provider,
+            "resolved_model": resolved_model,
+            "prompt_tokens": int(prompt_tokens),
+            "completion_tokens": int(completion_tokens),
+            "total_tokens": int(prompt_tokens) + int(completion_tokens),
+            "cost_inr": float(cost_inr),
+            "latency_ms": round(float(latency_ms), 2),
+            "cache_hit": bool(cache_hit),
+            "fallback_used": bool(fallback_used),
+            "chaos_triggered": bool(chaos_triggered),
+            "schema_repaired": bool(schema_repaired),
+            "pii_redacted_count": int(pii_redacted_count),
+            "blocked_topic": blocked_topic,
+            "is_stream": bool(is_stream),
+            "status_code": int(status_code),
+            "error_type": error_type,
+            "sanitized_prompt_preview": sanitized_prompt_preview[:200],
+            "created_at": dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).isoformat(),
+        }
+    )
+
+
 # ---------------------------------------------------------------------------
-# Health & Diagnostics
+# Public Home Page, Health & Dashboard (M7)
 # ---------------------------------------------------------------------------
-@app.get("/health")
-async def health() -> Dict[str, Any]:
-    """Health check showing configured provider names (never leaks secrets)."""
+@app.get("/", response_class=HTMLResponse)
+async def home() -> str:
     registry = get_provider_registry()
     state = get_state_store()
+    traces = get_trace_pipeline()
+    return render_home_html(
+        providers=registry.configured_providers(),
+        state_backend=state.backend,
+        db_backend="postgres" if get_settings().is_postgres else "sqlite",
+        trace_backend=traces.backend,
+    )
+
+
+@app.get("/health")
+async def health() -> Dict[str, Any]:
+    """Health check showing configured provider names & backends (never leaks secrets)."""
+    registry = get_provider_registry()
+    state = get_state_store()
+    traces = get_trace_pipeline()
     return {
         "status": "ok",
-        "stage": "M3",
+        "stage": "M7",
         "configured_providers": registry.configured_providers(),
         "models_available": len(registry.models),
         "state_backend": state.backend,
         "db_backend": "postgres" if get_settings().is_postgres else "sqlite",
+        "trace_backend": traces.backend,
     }
 
 
@@ -121,6 +221,36 @@ async def providers_status() -> Dict[str, Any]:
     state = get_state_store()
     statuses = [await state.cb_status(p) for p in registry.configured_providers()]
     return {"providers": statuses, "state_backend": state.backend}
+
+
+@app.get("/api/metrics")
+async def api_metrics(
+    _user: str = Depends(require_dashboard_auth),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Password-protected JSON metrics: p50/p95 latency, error rate, spend by team."""
+    metrics = await compute_dashboard_metrics(db)
+    registry = get_provider_registry()
+    state = get_state_store()
+    providers = [await state.cb_status(p) for p in registry.configured_providers()]
+    return {
+        **metrics,
+        "providers": providers,
+        "trace_backend": get_trace_pipeline().backend,
+    }
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+async def dashboard(
+    _user: str = Depends(require_dashboard_auth),
+    db: AsyncSession = Depends(get_db),
+) -> str:
+    """Password-protected observability dashboard."""
+    metrics = await compute_dashboard_metrics(db)
+    registry = get_provider_registry()
+    state = get_state_store()
+    providers = [await state.cb_status(p) for p in registry.configured_providers()]
+    return render_dashboard_html(metrics, providers, get_trace_pipeline().backend)
 
 
 # ---------------------------------------------------------------------------
@@ -181,7 +311,7 @@ async def eval_list_providers() -> Dict[str, List[str]]:
 
 
 # ---------------------------------------------------------------------------
-# OpenAI-Compatible Data Plane (M1 + M2)
+# OpenAI-Compatible Data Plane (M1 + M2 + M5 + M3 + M7)
 # ---------------------------------------------------------------------------
 @app.get("/v1/models")
 async def list_models(
@@ -214,9 +344,14 @@ async def chat_completions(
     db: AsyncSession = Depends(get_db),
     x_tomato_chaos: Optional[str] = Header(default=None, alias="X-Tomato-Chaos"),
 ):
-    """OpenAI-compatible Chat Completions with M2 routing, M5 guardrails, and M3 limits."""
+    """OpenAI-compatible Chat Completions with routing, guardrails, limits & async tracing."""
+    t_start = time.perf_counter()
+    request_id = f"req_{uuid.uuid4().hex[:12]}"
     team, api_key = auth
     registry = get_provider_registry()
+    policy = normalize_policy(team.routing_policy)
+    requested_model = str(payload.get("model") or "auto").strip()
+    is_stream = bool(payload.get("stream", False))
 
     messages = payload.get("messages")
     if not isinstance(messages, list) or len(messages) == 0:
@@ -241,41 +376,59 @@ async def chat_completions(
             },
         )
 
-    # M3 Budgets & Rate Limits: enforce per-team budgets and per-key RPM before calling providers.
+    # M3 Budgets & Rate Limits
     decision = await check_limits(team, api_key)
     if not decision.allowed:
+        _emit_trace(
+            request_id=request_id,
+            team=team,
+            route_policy=policy,
+            requested_model=requested_model,
+            latency_ms=(time.perf_counter() - t_start) * 1000.0,
+            is_stream=is_stream,
+            status_code=decision.status_code,
+            error_type=decision.error_type,
+        )
         return JSONResponse(
             status_code=decision.status_code,
-            content={
-                "error": {
-                    "message": decision.message,
-                    "type": decision.error_type,
-                }
-            },
-            headers={"Retry-After": str(decision.retry_after_sec)},
+            content={"error": {"message": decision.message, "type": decision.error_type}},
+            headers={"Retry-After": str(decision.retry_after_sec), "X-Tomato-Request-Id": request_id},
         )
 
-    # M5 Guardrail 1: Redact PII (phone, email, Aadhaar, PAN) BEFORE provider call and logging.
+    # M5 Guardrail 1: Redact PII BEFORE provider call, logging, and tracing.
     sanitized_messages, pii_count, pii_categories = redact_messages(messages)
     sanitized_payload = dict(payload)
     sanitized_payload["messages"] = sanitized_messages
-
-    # Log only the redacted preview (never raw PII or secrets)
     last_preview = str(sanitized_messages[-1].get("content", ""))[:120]
+
     logger.info(
-        "gateway_request team=%s model=%s stream=%s pii_redacted=%d cats=%s preview=%r",
+        "gateway_request id=%s team=%s model=%s stream=%s pii_redacted=%d cats=%s preview=%r",
+        request_id,
         team.slug,
-        payload.get("model") or "auto",
-        bool(payload.get("stream", False)),
+        requested_model,
+        is_stream,
         pii_count,
         ",".join(pii_categories),
         last_preview,
     )
 
-    # M5 Guardrail 2: Enforce team's blocked_topics policy on both chat & streaming requests.
+    # M5 Guardrail 2: Enforce blocked_topics policy
     matched_topic = check_blocked_topics(sanitized_messages, list(team.blocked_topics or []))
     if matched_topic is not None:
-        logger.info("gateway_blocked team=%s topic=%r", team.slug, matched_topic)
+        logger.info("gateway_blocked id=%s team=%s topic=%r", request_id, team.slug, matched_topic)
+        _emit_trace(
+            request_id=request_id,
+            team=team,
+            route_policy=policy,
+            requested_model=requested_model,
+            latency_ms=(time.perf_counter() - t_start) * 1000.0,
+            pii_redacted_count=pii_count,
+            blocked_topic=matched_topic,
+            is_stream=is_stream,
+            status_code=403,
+            error_type="policy_violation",
+            sanitized_prompt_preview=last_preview,
+        )
         return JSONResponse(
             status_code=403,
             content={
@@ -286,15 +439,12 @@ async def chat_completions(
                 }
             },
             headers={
+                "X-Tomato-Request-Id": request_id,
                 "X-Tomato-PII-Redacted": str(pii_count),
                 "X-Tomato-Blocked-Topic": matched_topic,
             },
         )
 
-    # Unknown model names (including "auto") route by the team's policy.
-    requested_model = str(sanitized_payload.get("model") or "auto").strip()
-    policy = normalize_policy(team.routing_policy)
-    is_stream = bool(sanitized_payload.get("stream", False))
     response_format = sanitized_payload.get("response_format")
     needs_schema_check = (
         isinstance(response_format, dict)
@@ -303,6 +453,7 @@ async def chat_completions(
     )
 
     guardrail_headers = {
+        "X-Tomato-Request-Id": request_id,
         "X-Tomato-PII-Redacted": str(pii_count),
         "X-Tomato-PII-Categories": ",".join(pii_categories),
     }
@@ -324,6 +475,19 @@ async def chat_completions(
                 chaos_header=x_tomato_chaos,
             )
         except ProviderError as exc:
+            _emit_trace(
+                request_id=request_id,
+                team=team,
+                route_policy=policy,
+                requested_model=requested_model,
+                resolved_provider=exc.provider,
+                latency_ms=(time.perf_counter() - t_start) * 1000.0,
+                pii_redacted_count=pii_count,
+                is_stream=True,
+                status_code=exc.status_code,
+                error_type=exc.error_type,
+                sanitized_prompt_preview=last_preview,
+            )
             return JSONResponse(
                 status_code=exc.status_code,
                 content={
@@ -339,6 +503,8 @@ async def chat_completions(
         async def sse_generator() -> AsyncIterator[str]:
             prompt_tokens = int(first_chunk.prompt_tokens or 0)
             completion_tokens = int(first_chunk.completion_tokens or 0)
+            status_code = 200
+            err_type = ""
             yield f"data: {json.dumps(first_chunk.data)}\n\n"
             try:
                 async for chunk in it:
@@ -348,6 +514,8 @@ async def chat_completions(
                         completion_tokens = max(completion_tokens, int(chunk.completion_tokens))
                     yield f"data: {json.dumps(chunk.data)}\n\n"
             except ProviderError as exc:
+                status_code = exc.status_code
+                err_type = exc.error_type
                 await get_state_store().cb_record_failure(provider, exc.message)
                 err_payload = {
                     "error": {
@@ -358,7 +526,6 @@ async def chat_completions(
                 }
                 yield f"data: {json.dumps(err_payload)}\n\n"
             finally:
-                # Record exact provider-reported streaming usage using a fresh DB session.
                 cost_inr = registry.calculate_cost_inr(
                     provider, model_name, prompt_tokens, completion_tokens
                 )
@@ -369,6 +536,25 @@ async def chat_completions(
                         )
                 except Exception as exc:
                     logger.warning("Failed to record streaming usage for team=%s: %s", team.slug, exc)
+                _emit_trace(
+                    request_id=request_id,
+                    team=team,
+                    route_policy=policy,
+                    requested_model=requested_model,
+                    resolved_provider=provider,
+                    resolved_model=model_name,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    cost_inr=cost_inr,
+                    latency_ms=(time.perf_counter() - t_start) * 1000.0,
+                    fallback_used=fallback_used,
+                    chaos_triggered=chaos_triggered,
+                    pii_redacted_count=pii_count,
+                    is_stream=True,
+                    status_code=status_code,
+                    error_type=err_type,
+                    sanitized_prompt_preview=last_preview,
+                )
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(
@@ -389,8 +575,7 @@ async def chat_completions(
             },
         )
 
-    # Non-streaming OR streaming+json_schema (buffered so invalid JSON can be repaired before sending)
-    t0 = time.perf_counter()
+    # Non-streaming OR streaming+json_schema
     call_payload = dict(sanitized_payload)
     call_payload["stream"] = False
     try:
@@ -401,6 +586,19 @@ async def chat_completions(
             chaos_header=x_tomato_chaos,
         )
     except ProviderError as exc:
+        _emit_trace(
+            request_id=request_id,
+            team=team,
+            route_policy=policy,
+            requested_model=requested_model,
+            resolved_provider=exc.provider,
+            latency_ms=(time.perf_counter() - t_start) * 1000.0,
+            pii_redacted_count=pii_count,
+            is_stream=is_stream,
+            status_code=exc.status_code,
+            error_type=exc.error_type,
+            sanitized_prompt_preview=last_preview,
+        )
         return JSONResponse(
             status_code=exc.status_code,
             content={
@@ -413,7 +611,6 @@ async def chat_completions(
             headers=guardrail_headers,
         )
 
-    # Accumulate exact provider token counts across initial call + optional repair retry.
     total_prompt_tokens = int(outcome.result.prompt_tokens or 0)
     total_completion_tokens = int(outcome.result.completion_tokens or 0)
     total_cost_inr = registry.calculate_cost_inr(
@@ -423,7 +620,6 @@ async def chat_completions(
         total_completion_tokens,
     )
 
-    # M5 Guardrail 3: JSON-schema output validation with ONE automatic repair retry.
     schema_repaired = False
     if needs_schema_check:
         valid, err_reason = validate_json_schema_output(
@@ -441,9 +637,7 @@ async def chat_completions(
             repair_payload["messages"] = build_repair_messages(
                 sanitized_messages, str(bad_output), schema_obj, err_reason or "Invalid JSON"
             )
-            logger.info(
-                "gateway_schema_repair team=%s reason=%r", team.slug, err_reason
-            )
+            logger.info("gateway_schema_repair id=%s team=%s reason=%r", request_id, team.slug, err_reason)
             try:
                 outcome = await route_chat_completion(
                     payload=repair_payload,
@@ -454,6 +648,23 @@ async def chat_completions(
             except ProviderError as exc:
                 await record_usage(
                     db, team.id, total_prompt_tokens, total_completion_tokens, total_cost_inr
+                )
+                _emit_trace(
+                    request_id=request_id,
+                    team=team,
+                    route_policy=policy,
+                    requested_model=requested_model,
+                    resolved_provider=exc.provider,
+                    prompt_tokens=total_prompt_tokens,
+                    completion_tokens=total_completion_tokens,
+                    cost_inr=total_cost_inr,
+                    latency_ms=(time.perf_counter() - t_start) * 1000.0,
+                    schema_repaired=True,
+                    pii_redacted_count=pii_count,
+                    is_stream=is_stream,
+                    status_code=exc.status_code,
+                    error_type=exc.error_type,
+                    sanitized_prompt_preview=last_preview,
                 )
                 return JSONResponse(
                     status_code=exc.status_code,
@@ -482,6 +693,26 @@ async def chat_completions(
                 await record_usage(
                     db, team.id, total_prompt_tokens, total_completion_tokens, total_cost_inr
                 )
+                _emit_trace(
+                    request_id=request_id,
+                    team=team,
+                    route_policy=policy,
+                    requested_model=requested_model,
+                    resolved_provider=outcome.result.provider,
+                    resolved_model=outcome.result.model,
+                    prompt_tokens=total_prompt_tokens,
+                    completion_tokens=total_completion_tokens,
+                    cost_inr=total_cost_inr,
+                    latency_ms=(time.perf_counter() - t_start) * 1000.0,
+                    fallback_used=outcome.fallback_used,
+                    chaos_triggered=outcome.chaos_triggered,
+                    schema_repaired=True,
+                    pii_redacted_count=pii_count,
+                    is_stream=is_stream,
+                    status_code=502,
+                    error_type="schema_validation_error",
+                    sanitized_prompt_preview=last_preview,
+                )
                 return JSONResponse(
                     status_code=502,
                     content={
@@ -497,7 +728,27 @@ async def chat_completions(
         db, team.id, total_prompt_tokens, total_completion_tokens, total_cost_inr
     )
 
-    total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+    _emit_trace(
+        request_id=request_id,
+        team=team,
+        route_policy=policy,
+        requested_model=requested_model,
+        resolved_provider=outcome.result.provider,
+        resolved_model=outcome.result.model,
+        prompt_tokens=total_prompt_tokens,
+        completion_tokens=total_completion_tokens,
+        cost_inr=total_cost_inr,
+        latency_ms=total_ms,
+        fallback_used=outcome.fallback_used,
+        chaos_triggered=outcome.chaos_triggered,
+        schema_repaired=schema_repaired,
+        pii_redacted_count=pii_count,
+        is_stream=is_stream,
+        status_code=200,
+        sanitized_prompt_preview=last_preview,
+    )
+
     resp_headers = {
         "X-Tomato-Policy": policy,
         "X-Tomato-Provider": outcome.result.provider,
@@ -515,7 +766,6 @@ async def chat_completions(
     }
 
     if is_stream:
-        # Emit validated (and if needed repaired) JSON as OpenAI-compatible SSE chunks
         data = outcome.result.response_json
         cid = data.get("id", f"chatcmpl-{uuid.uuid4().hex[:12]}")
         content_text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""

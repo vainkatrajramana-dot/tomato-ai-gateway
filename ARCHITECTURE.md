@@ -4,7 +4,7 @@ This document grows step-by-step as each requirement is built. It always reflect
 
 ---
 
-## Current Architecture (Step 5 — M1 + M2 + M5 + M3 Live on Render)
+## Current Architecture (Step 6 — M1 + M2 + M5 + M3 + M7 Live on Render)
 
 ```mermaid
 flowchart LR
@@ -18,6 +18,11 @@ flowchart LR
   Router -->|"Primary or Fallback"| Groq["Groq API"]
   Router -->|"Primary or Fallback"| Gemini["Google Gemini API"]
   Router --> Schema["JSON Schema Check\n+ 1 Auto-Repair Retry"]
+  GW -.->|"Non-blocking XADD"| Stream[("Redis Streams\ntomato:traces")]
+  Stream --> Worker["Async Trace Worker\nXREADGROUP + Batch Insert"]
+  Worker --> DB
+  Admin["Admin Browser"] -->|"HTTP Basic Auth"| Dash["/dashboard & /api/metrics"]
+  Dash --> DB
 ```
 
 ### Planned Additions (Upcoming Steps)
@@ -37,6 +42,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `teams` | Product teams, routing policy, stored limits | `id`, `name`, `slug`, `routing_policy`, `budget_inr`, `token_budget`, `blocked_topics`, `created_at` |
 | `api_keys` | Per-team Bearer keys (SHA-256 hash only) | `id`, `team_id`, `name`, `key_hash`, `key_prefix`, `rpm_limit`, `is_active`, `created_at` |
+| `traces` | Sanitized per-request observability traces | `request_id`, `team_id`, `route_policy`, `resolved_provider`, `total_tokens`, `cost_inr`, `latency_ms`, `cache_hit`, `fallback_used`, `status_code`, `created_at` |
 
 *(Note: `budget_inr`, `token_budget`, `spent_inr`, `spent_tokens`, `blocked_topics`, and `rpm_limit` are all enforced on `/v1/chat/completions` as of Step 5.)*
 
@@ -72,3 +78,4 @@ stateDiagram-v2
 6. **M5 Guardrails before provider & logs:** PII (phone, email, Aadhaar via Verhoeff/context, PAN) is scrubbed into `[REDACTED_*]` placeholders before logging or forwarding upstream. `blocked_topics` returns HTTP `403` before any LLM call.
 7. **Streaming + `json_schema` buffering:** Normal streams pass chunks through live. When `response_format.type == "json_schema"` is sent with `stream: true`, the gateway buffers the JSON response so invalid JSON can be repaired (1 retry max) before emitting valid SSE chunks. For Groq, `json_schema` is downgraded to `json_object` upstream while the gateway enforces full JSON-schema validation.
 8. **M3 Budgets & Streaming Usage:** Budgets are checked before consuming an RPM slot (`429` with `Retry-After`). Token counts come strictly from provider responses (including Groq's `x_groq.usage` on streams and both calls during a schema repair retry), written atomically via SQL `UPDATE`. Streaming writes usage with a fresh `AsyncSessionLocal()` in `finally:` so the closed request session is never reused.
+9. **M7 Hot Path Boundary & Trace Privacy:** The hot path ends immediately after returning the response/SSE and firing `publish_background()` (`XADD` onto Redis Streams `tomato:traces`). A background consumer group batch-inserts into Postgres/SQLite so trace writes never block requests. Only PII-redacted previews are stored — never raw PII or API keys. Dashboard fails closed (`503`) when `DASHBOARD_PASSWORD` is unset.

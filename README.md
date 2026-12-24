@@ -5,7 +5,7 @@ AI gateway for Tomato with routing, fallback, budgets and tracing.
 OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · Scale (Round 2)**.
 
 > **Live Link:** https://tomato-ai-gateway-1egm.onrender.com
-> **Test Logins:** _Pending — Admin UI not built yet_
+> **Test Logins:** Dashboard at `/dashboard` (HTTP Basic Auth: any username e.g. `admin`, password = `DASHBOARD_PASSWORD` env var on Render).
 
 ---
 
@@ -17,8 +17,8 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 | **M2** | Routing policies (`cheapest`, `fastest`, `best_quality`), fallback, retries, circuit breaker, chaos header, test hooks | Verified live | Unit tests (11/11) + live Groq/Gemini chaos failover passed for both normal chat and SSE streaming. `POST /api/eval/team` stores `rpm`, `budget_inr`, and `blocked_topics` now; enforcement comes in Steps 4 (M5) & 5 (M3). |
 | **Deploy** | Live free-tier deployment (Render + Neon Postgres + Upstash Redis) | Verified live | Live at `https://tomato-ai-gateway-1egm.onrender.com`; `/health` confirms `groq`, `gemini`, and `state_backend: "redis"`. Chat, SSE, tool calls, eval hooks, and chaos failover passed live. `db_backend` check to be added in Step 4. |
 | **M5** | Guardrails (PII redaction, blocked topics, JSON schema repair retry) | Verified live | Live Render tests passed: PII redaction (4/4 fake types), `blocked_topics` 403 on chat & stream, JSON schema chat & stream. Auto-repair retry verified by unit test (live LLM answered valid JSON on try 1). |
-| **M3** | Budgets & rate limits (per-team ₹/tokens, per-key RPM, 429s) | Unit-tested | Per-key Redis/memory RPM sliding window, per-team INR & token budgets (clear 429s + `Retry-After`), exact provider token accounting (chat, repair retry, & streaming incl. `x_groq.usage`), `GET /api/usage`. Live Render test pending deploy. |
-| **M7** | Observability (async trace pipeline + dashboard) | ⏳ Pending | Step 6 |
+| **M3** | Budgets & rate limits (per-team ₹/tokens, per-key RPM, 429s) | Verified live | Live Render tests passed: `db_backend: "postgres"`, `state_backend: "redis"`, INR `429`, token `429`, RPM `429` (`Retry-After`), exact token match (`117`) on chat & streaming. |
+| **M7** | Observability (async trace pipeline + dashboard) | Unit-tested | Async Redis Streams -> Postgres trace worker (non-blocking), zero PII/keys in traces, public `/` home page, password-protected `/dashboard` & `/api/metrics` (p50/p95, error rate, spend by team). Set `DASHBOARD_PASSWORD` in Render before live test. |
 | **M6** | Prompt registry & evals (v1 vs v2 across 2 models, promote live) | ⏳ Pending | Step 7 |
 | **M4** | Semantic cache (embeddings, threshold, TTL, team isolation) | ⏳ Pending | Step 8 |
 | **M8** | Refund-resolution reference agent through gateway | ⏳ Pending | Step 9 |
@@ -84,3 +84,4 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 | 2026-12-24 | Antigravity (Gemini) | Tested live Render URL end-to-end (health, eval hooks, chat, SSE, tools, chaos) and re-verified Upstash Redis | All live tests passed; `/health` confirmed `state_backend: "redis"` with `groq` + `gemini`. |
 | 2026-12-24 | Antigravity (Gemini) | Re-tested live Render URL and built Step 4 (M5: `guardrails.py` PII redaction, `blocked_topics` 403, JSON-schema validation + 1 auto-repair retry for chat & stream, Groq `json_object` compat) | Live retest passed (`redis`, chat, chaos, stream); `pytest -v` (18/18 passed). Live M5 test pending Render deploy. |
 | 2026-12-24 | Antigravity (Gemini) | Verified M5 live on Render (fake data only) and built Step 5 (M3: `budgets.py`, Redis/memory RPM sliding window, INR & token budgets, exact provider usage incl. streaming `x_groq.usage`, `GET /api/usage`, `db_backend` on `/health`) | Live M5 passed; `pytest -v` (21/21 passed). Live M3 test pending Render deploy. |
+| 2026-12-24 | Antigravity (Gemini) | Verified M3 live on Render (`postgres` + `redis`, 429s, exact 117 tokens on chat & stream) and built Step 6 (M7: `traces.py` Redis Streams worker, `Trace` table, `/` home page, Basic Auth `/dashboard` & `/api/metrics`) | Live M3 passed; `pytest -v` (24/24 passed). Live M7 test pending Render deploy + `DASHBOARD_PASSWORD`. |

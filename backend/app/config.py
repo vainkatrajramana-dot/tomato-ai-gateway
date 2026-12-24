@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     # Required automated eval test hooks (POST /api/eval/team, GET /api/eval/providers)
     enable_eval_hooks: bool = True
 
+    # M7 Dashboard password (set in .env locally and in Render Environment Variables)
+    dashboard_password: str = ""
+
     usd_to_inr: float = 84.0
 
     @property
