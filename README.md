@@ -21,7 +21,7 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 | **M7** | Observability (async trace pipeline + dashboard) | Live (`401` auth verified) | `trace_backend: "redis_streams"`, `/` returns `200`, `/dashboard` & `/api/metrics` return `401` without password. Sent 4 live requests (`M7-Live-Check`); refresh `/dashboard` to confirm count. |
 | **M6** | Prompt registry & evals (v1 vs v2 across 2 models, promote live) | Unit-tested | Versioned prompts w/ `{{variables}}`, zero-deploy `POST /api/prompts/{name}/promote`, eval datasets, background `POST /api/evals/runs` comparing accuracy, latency & ₹ cost across models. Live test pending Render deploy. |
 | **M4** | Semantic cache (embeddings, threshold, TTL, team isolation) | ⏳ Pending | Step 8 |
-| **M8** | Refund-resolution reference agent through gateway | ⏳ Pending | Step 9 |
+| **M8** | Refund-resolution reference agent through gateway | Unit-tested | `/refund-agent` uses gateway tool calls and an in-memory mock orders database; traces use the M7 pipeline. Live deployment not yet verified. |
 | **G1–G3** | Admin UI, 50-stream load test, shadow traffic | ⏳ Pending | After M8 |
 | **Bonus** | MCP server, Hindi PII, A/B routing | ⏳ Pending | After M8 |
 
@@ -36,6 +36,10 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 - `POST /api/eval/team` — creates a team + 1 API key (`rpm`, `budget_inr`, `blocked_topics`, `routing_policy` optional) and returns `{"api_key": "..."}` (gated by `ENABLE_EVAL_HOOKS=true`)
 - `GET /api/eval/providers` — returns `{"providers": ["groq", "gemini"]}` matching chaos header names (gated by `ENABLE_EVAL_HOOKS=true`)
 - `GET /api/providers/status` — live circuit breaker state and rolling EWMA latency per provider
+- `GET /refund-agent` — simple refund-resolution web page (enter a team API key)
+- `POST /api/agent/refunds` — refund agent, authenticated with `Authorization: Bearer <key>`; tools: `lookup_order`, `issue_refund`
+
+The demo orders are `TMT-1001` (delivered/refundable), `TMT-1002` (still preparing), and `TMT-1003` (already refunded). Refund execution checks the order state in the mock database; every model turn runs through `/v1/chat/completions`, so gateway limits and dashboard tracing apply.
 
 ---
 
@@ -64,6 +68,7 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
    ```powershell
    .\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
    ```
+   Open `http://localhost:8000/refund-agent` and enter a team API key from step 3.
 
 5. **Run automated tests:**
    ```powershell
@@ -86,3 +91,4 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 | 2026-12-24 | Antigravity (Gemini) | Verified M5 live on Render (fake data only) and built Step 5 (M3: `budgets.py`, Redis/memory RPM sliding window, INR & token budgets, exact provider usage incl. streaming `x_groq.usage`, `GET /api/usage`, `db_backend` on `/health`) | Live M5 passed; `pytest -v` (21/21 passed). Live M3 test pending Render deploy. |
 | 2026-12-24 | Antigravity (Gemini) | Verified M3 live on Render (`postgres` + `redis`, 429s, exact 117 tokens on chat & stream) and built Step 6 (M7: `traces.py` Redis Streams worker, `Trace` table, `/` home page, Basic Auth `/dashboard` & `/api/metrics`) | Live M3 passed; `pytest -v` (24/24 passed). Live M7 test pending Render deploy + `DASHBOARD_PASSWORD`. |
 | 2026-12-24 | Antigravity (Gemini) | Checked live M7 auth & sent 4 traces (`M7-Live-Check`), built Step 7 (M6: `prompts_evals.py`, `Prompt`/`PromptVersion`/`EvalDataset`/`EvalRun` tables, background v1 vs v2 eval runner, zero-deploy promote) | Live `redis_streams` & `401` auth passed; `pytest -v` (27/27 passed). Live M6 test pending Render deploy. |
+| 2026-12-24 | Copilot SDK | Built M8 refund-resolution agent with gateway-backed `lookup_order`/`issue_refund` tools, guarded mock orders, `/refund-agent` page, and M7 dashboard traces | `pytest -v` (28/28 passed), including tool authorization, ineligible refund denial, and dashboard traces. Live deployment not verified. |

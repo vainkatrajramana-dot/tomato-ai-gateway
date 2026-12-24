@@ -37,6 +37,8 @@ from app.prompts_evals import (
 )
 from app.providers.base import ProviderError
 from app.providers.registry import get_provider_registry, normalize_policy
+from app.refund_agent import TOOLS as REFUND_TOOLS
+from app.refund_agent import execute_tool as execute_refund_tool
 from app.router import open_routed_stream, route_chat_completion
 from app.security import generate_api_key, hash_api_key
 from app.state_store import get_state_store
@@ -202,6 +204,130 @@ async def home() -> str:
         state_backend=state.backend,
         db_backend="postgres" if get_settings().is_postgres else "sqlite",
         trace_backend=traces.backend,
+    )
+
+
+class RefundRequest(BaseModel):
+    order_id: str = Field(min_length=1, max_length=40)
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+@app.get("/refund-agent", response_class=HTMLResponse)
+async def refund_agent_page() -> str:
+    return """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tomato Refund Resolution</title><style>
+body{font:16px system-ui;background:#0f1117;color:#e8ecf1;max-width:680px;margin:40px auto;padding:20px}
+main{background:#171a23;border:1px solid #262b3b;border-radius:12px;padding:24px}
+h1{color:#ff5b4a}label{display:block;margin:14px 0 5px}input,textarea,button{box-sizing:border-box;width:100%;padding:10px;border-radius:6px;border:1px solid #394154;background:#11141c;color:#e8ecf1}
+button{margin-top:18px;background:#ff5b4a;border:0;font-weight:700;cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+a{color:#7dd3fc}
+</style></head><body><main>
+<h1>Tomato Refund Resolution</h1>
+<p>Resolve a mock order using the gateway-backed agent. Try TMT-1001, TMT-1002, or TMT-1003.</p>
+<form id="refund-form">
+<label for="key">Tomato gateway API key</label><input id="key" type="password" autocomplete="off" required>
+<label for="order">Order ID</label><input id="order" value="TMT-1001" required>
+<label for="reason">Customer issue</label><textarea id="reason" required>My delivered order was incomplete.</textarea>
+<button>Resolve refund</button></form><pre id="result" aria-live="polite"></pre>
+<a href="/">Home</a> · <a href="/dashboard">Dashboard</a>
+</main><script>
+document.getElementById("refund-form").addEventListener("submit",async e=>{
+ e.preventDefault();const result=document.getElementById("result");result.textContent="Working…";
+ try{const response=await fetch("/api/agent/refunds",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+document.getElementById("key").value},body:JSON.stringify({order_id:document.getElementById("order").value,reason:document.getElementById("reason").value})});
+ const data=await response.json();result.textContent=JSON.stringify(data,null,2);if(!response.ok)result.textContent="Request failed ("+response.status+"): "+result.textContent;
+ }catch(error){result.textContent="Request failed: "+error.message}
+});
+</script></body></html>"""
+
+
+@app.post("/api/agent/refunds")
+async def resolve_refund(
+    req: RefundRequest,
+    auth: tuple[Team, ApiKey] = Depends(authenticate_api_key),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Run a bounded refund-agent tool loop, with each model turn through this gateway."""
+    messages: List[Dict[str, Any]] = [
+        {
+            "role": "system",
+            "content": (
+                "You are Tomato's refund-resolution agent. Use lookup_order before deciding. "
+                "A refund can be issued only by issue_refund and only for a delivered, "
+                "not-yet-refunded order. Do not claim a refund succeeded unless the tool confirms it. "
+                "Explain the outcome briefly."
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"Order ID: {req.order_id}\nCustomer issue: {req.reason}",
+        },
+    ]
+    tool_results: List[Dict[str, Any]] = []
+    team, _api_key = auth
+    target_order_id = req.order_id.strip().upper()
+    order_was_looked_up = False
+
+    for _ in range(4):
+        response = await chat_completions(
+            {
+                "model": "auto",
+                "messages": messages,
+                "tools": REFUND_TOOLS,
+                "tool_choice": "auto",
+            },
+            auth=auth,
+            db=db,
+            x_tomato_chaos=None,
+        )
+        if not isinstance(response, JSONResponse):
+            raise HTTPException(status_code=502, detail="Gateway returned an unexpected response.")
+        data = json.loads(response.body)
+        if response.status_code >= 400:
+            raise HTTPException(status_code=response.status_code, detail=data)
+        choices = data.get("choices") or []
+        if not choices or not isinstance(choices[0].get("message"), dict):
+            raise HTTPException(status_code=502, detail="Gateway returned no assistant message.")
+        assistant = choices[0]["message"]
+        calls = assistant.get("tool_calls") or []
+        if not calls:
+            return {
+                "order_id": req.order_id,
+                "resolution": assistant.get("content") or "",
+                "tool_results": tool_results,
+                "team": team.name,
+            }
+
+        messages.append(assistant)
+        for call in calls:
+            function = call.get("function") or {}
+            name = function.get("name", "")
+            try:
+                arguments = json.loads(function.get("arguments") or "{}")
+            except json.JSONDecodeError:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                result = {"error": "Tool arguments must be a JSON object."}
+            elif str(arguments.get("order_id", "")).strip().upper() != target_order_id:
+                result = {"error": "This request can access only its submitted order ID."}
+            elif name == "issue_refund" and not order_was_looked_up:
+                result = {"error": "Look up the order before requesting a refund."}
+            else:
+                result = execute_refund_tool(name, arguments)
+                if name == "lookup_order" and result.get("order"):
+                    order_was_looked_up = True
+            tool_results.append({"tool": name, "result": result})
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.get("id", ""),
+                    "content": json.dumps(result),
+                }
+            )
+
+    raise HTTPException(
+        status_code=502,
+        detail="Agent exceeded the tool-call limit without a final resolution.",
     )
 
 

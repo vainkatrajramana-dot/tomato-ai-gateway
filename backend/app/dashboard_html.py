@@ -42,6 +42,7 @@ def render_home_html(providers: List[str], state_backend: str, db_backend: str, 
     </div>
     <div class="links">
       <a class="btn primary" href="/dashboard">Observability Dashboard</a>
+      <a class="btn" href="/refund-agent">Refund Agent</a>
       <a class="btn" href="/health">Health JSON</a>
       <a class="btn" href="/docs">API Docs</a>
     </div>

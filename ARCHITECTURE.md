@@ -4,7 +4,7 @@ This document grows step-by-step as each requirement is built. It always reflect
 
 ---
 
-## Current Architecture (Step 6 — M1 + M2 + M5 + M3 + M7 Live on Render)
+## Current Architecture (M1–M8 implemented; M4 pending)
 
 ```mermaid
 flowchart LR
@@ -23,16 +23,19 @@ flowchart LR
   Worker --> DB
   Admin["Admin Browser"] -->|"HTTP Basic Auth"| Dash["/dashboard & /api/metrics"]
   Dash --> DB
+  Browser["Refund Agent Page"] -->|"Team Bearer key"| Agent["/api/agent/refunds"]
+  Agent -->|"lookup_order / issue_refund"| Orders[("In-memory mock orders")]
+  Agent -->|"Each model turn via existing chat handler"| GW
 ```
 
-### Planned Additions (Upcoming Steps)
+### Remaining Planned Addition
 - **Step 3:** Deploy live on Render + Neon/Supabase Postgres + Upstash Redis.
 - **Step 4 (M5):** PII redaction (phone, email, Aadhaar, PAN), blocked topics, JSON schema repair retry.
 - **Step 5 (M3):** Per-key RPM + per-team token/₹ budget checks.
 - **Step 6 (M7):** Async trace pipeline (`Gateway -> Redis Streams -> Trace Worker -> Postgres`).
 - **Step 7 (M6):** Prompt registry + eval runner.
 - **Step 8 (M4):** Semantic cache (`pgvector` + team isolation).
-- **Step 9 (M8):** Tomato refund-resolution agent calling only the Gateway.
+- **M8 (implemented):** The refund agent uses the existing gateway data-plane handler for every LLM turn; mock order tools enforce eligibility before issuing a refund. Calls follow the standard M7 trace path.
 
 ---
 
