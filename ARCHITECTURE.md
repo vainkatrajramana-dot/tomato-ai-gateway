@@ -4,7 +4,7 @@ This document grows step-by-step as each requirement is built. It always reflect
 
 ---
 
-## Current Architecture (Step 2 — M1 + M2)
+## Current Architecture (Step 3 — Live on Render + Neon + Upstash Redis)
 
 ```mermaid
 flowchart LR

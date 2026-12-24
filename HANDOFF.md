@@ -1,8 +1,9 @@
 # HANDOFF.md
 
 ## Current State
-- **Completed:** M1 (Gateway: `/v1/chat/completions`, SSE, tool calls, Groq + Gemini), M2 (routing policies, retries/backoff, circuit breaker, `X-Tomato-Chaos`, `"model": "auto"`, `/api/eval/team`, `/api/eval/providers`), and Step 3 deployment files (`backend/Dockerfile`, `render.yaml`, Neon `DATABASE_URL` SSL normalization).
-- **In Progress:** Step 3 — Neon Postgres created (`singapore`); waiting for user to create Upstash Redis (`singapore`) and Render web service (`singapore`).
+- **Completed:** M1 (Gateway), M2 (routing, retries, circuit breaker, `X-Tomato-Chaos`, `"model": "auto"`, `/api/eval/*`), Step 3 (Live deploy at `https://tomato-ai-gateway-1egm.onrender.com` with `state_backend: "redis"` verified).
+- **In Progress:** Ready for Step 4 (**M5: Guardrails** — PII redaction, blocked topics, JSON schema repair retry).
+- **Not Yet Confirmed:** `/health` does not yet report `db_backend` (`postgres` vs `sqlite`) or restart persistence; will add `"db_backend"` to `/health` in Step 4.
 - **Not Yet Built:** M5, M3, M7, M6, M4, M8, Admin UI.
 - **Not Yet Enforced:** `rpm`, `budget_inr`, `blocked_topics` are saved by `/api/eval/team` but enforced in Steps 4 (M5) & 5 (M3).
 

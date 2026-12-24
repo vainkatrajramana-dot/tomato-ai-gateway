@@ -4,7 +4,7 @@ AI gateway for Tomato with routing, fallback, budgets and tracing.
 
 OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · Scale (Round 2)**.
 
-> **Live Link:** _Pending — Step 3 (Deployment)_
+> **Live Link:** https://tomato-ai-gateway-1egm.onrender.com
 > **Test Logins:** _Pending — Admin UI not built yet_
 
 ---
@@ -15,7 +15,7 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 | :--- | :--- | :--- | :--- |
 | **M1** | Gateway: `/v1/chat/completions`, SSE streaming, tool calls, 2+ real providers, per-team API keys | Verified live (with 1 note) | Groq (`openai/gpt-oss-20b`, `openai/gpt-oss-120b`) and Gemini (`gemini-3.5-flash-lite`) passed live chat, SSE streaming, and tool calls. `gemini-3.8-flash` returned upstream 504/503 ("high demand") during test — fallback comes in Step 2 (M2). |
 | **M2** | Routing policies (`cheapest`, `fastest`, `best_quality`), fallback, retries, circuit breaker, chaos header, test hooks | Verified live | Unit tests (11/11) + live Groq/Gemini chaos failover passed for both normal chat and SSE streaming. `POST /api/eval/team` stores `rpm`, `budget_inr`, and `blocked_topics` now; enforcement comes in Steps 4 (M5) & 5 (M3). |
-| **Deploy** | Live free-tier deployment (Render + Neon Postgres + Upstash Redis) | Config ready | `render.yaml`, `backend/Dockerfile`, and Neon SSL URL parsing added. Waiting on live URL setup. |
+| **Deploy** | Live free-tier deployment (Render + Neon Postgres + Upstash Redis) | Verified live | Live at `https://tomato-ai-gateway-1egm.onrender.com`; `/health` confirms `groq`, `gemini`, and `state_backend: "redis"`. Chat, SSE, tool calls, eval hooks, and chaos failover passed live. `db_backend` check to be added in Step 4. |
 | **M5** | Guardrails (PII redaction, blocked topics, JSON schema repair retry) | ⏳ Pending | Step 4 |
 | **M3** | Budgets & rate limits (per-team ₹/tokens, per-key RPM, 429s) | ⏳ Pending | Step 5 |
 | **M7** | Observability (async trace pipeline + dashboard) | ⏳ Pending | Step 6 |
@@ -81,3 +81,4 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 | 2026-12-23 | Antigravity (Gemini) | Built Step 2 (M2: routing policies, retries w/ backoff, Redis/in-memory circuit breaker, `X-Tomato-Chaos`, `"model": "auto"`, `/api/eval/team`, `/api/eval/providers`) | `pytest -v` (11/11 passed) + live chaos tests passed for both `fail-provider=groq` and `fail-provider=gemini` across normal chat and SSE streaming. |
 | 2026-12-23 | Antigravity (Gemini) | Step 3 deploy prep: fixed `backend/Dockerfile`, added `render.yaml`, added Neon `postgres://`/`sslmode=require` URL normalization, created `HANDOFF.md` | `pytest -v` (14/14 passed). Live Render URL check pending user deployment. |
 | 2026-12-23 | Antigravity (Gemini) | Set Render Blueprint region to `singapore` to match user's Neon region | `pytest -v` (14/14 passed), pushed to GitHub. |
+| 2026-12-24 | Antigravity (Gemini) | Tested live Render URL end-to-end (health, eval hooks, chat, SSE, tools, chaos) and re-verified Upstash Redis | All live tests passed; `/health` confirmed `state_backend: "redis"` with `groq` + `gemini`. |
