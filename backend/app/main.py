@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -14,12 +15,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db import get_db, init_db
+from app.guardrails import (
+    build_repair_messages,
+    check_blocked_topics,
+    redact_messages,
+    validate_json_schema_output,
+)
 from app.models import ApiKey, Team
 from app.providers.base import ProviderError
 from app.providers.registry import get_provider_registry, normalize_policy
 from app.router import open_routed_stream, route_chat_completion
 from app.security import generate_api_key, hash_api_key
 from app.state_store import get_state_store
+
+logger = logging.getLogger("tomato.gateway")
 
 
 @asynccontextmanager
@@ -30,12 +39,12 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Tomato AI Platform — Gateway (M1 + M2)",
+    title="Tomato AI Platform — Gateway (M1 + M2 + M5)",
     description=(
         "OpenAI-compatible LLM gateway with per-team API keys, streaming SSE, tool calls, "
-        "policy routing, retries/backoff, circuit breaker, chaos hook, and eval hooks."
+        "policy routing, retries/backoff, circuit breaker, chaos hook, guardrails, and eval hooks."
     ),
-    version="0.2.0",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
@@ -96,7 +105,7 @@ async def health() -> Dict[str, Any]:
     state = get_state_store()
     return {
         "status": "ok",
-        "stage": "M2",
+        "stage": "M5",
         "configured_providers": registry.configured_providers(),
         "models_available": len(registry.models),
         "state_backend": state.backend,
@@ -212,12 +221,59 @@ async def chat_completions(
             },
         )
 
-    # Unknown model names (including "auto") route by the team's policy.
-    requested_model = str(payload.get("model") or "auto").strip()
-    policy = normalize_policy(team.routing_policy)
-    is_stream = bool(payload.get("stream", False))
+    # M5 Guardrail 1: Redact PII (phone, email, Aadhaar, PAN) BEFORE provider call and logging.
+    sanitized_messages, pii_count, pii_categories = redact_messages(messages)
+    sanitized_payload = dict(payload)
+    sanitized_payload["messages"] = sanitized_messages
 
-    if is_stream:
+    # Log only the redacted preview (never raw PII or secrets)
+    last_preview = str(sanitized_messages[-1].get("content", ""))[:120]
+    logger.info(
+        "gateway_request team=%s model=%s stream=%s pii_redacted=%d cats=%s preview=%r",
+        team.slug,
+        payload.get("model") or "auto",
+        bool(payload.get("stream", False)),
+        pii_count,
+        ",".join(pii_categories),
+        last_preview,
+    )
+
+    # M5 Guardrail 2: Enforce team's blocked_topics policy on both chat & streaming requests.
+    matched_topic = check_blocked_topics(sanitized_messages, list(team.blocked_topics or []))
+    if matched_topic is not None:
+        logger.info("gateway_blocked team=%s topic=%r", team.slug, matched_topic)
+        return JSONResponse(
+            status_code=403,
+            content={
+                "error": {
+                    "message": f"Request blocked by team policy (topic: '{matched_topic}').",
+                    "type": "policy_violation",
+                    "topic": matched_topic,
+                }
+            },
+            headers={
+                "X-Tomato-PII-Redacted": str(pii_count),
+                "X-Tomato-Blocked-Topic": matched_topic,
+            },
+        )
+
+    # Unknown model names (including "auto") route by the team's policy.
+    requested_model = str(sanitized_payload.get("model") or "auto").strip()
+    policy = normalize_policy(team.routing_policy)
+    is_stream = bool(sanitized_payload.get("stream", False))
+    response_format = sanitized_payload.get("response_format")
+    needs_schema_check = (
+        isinstance(response_format, dict)
+        and response_format.get("type") == "json_schema"
+        and bool((response_format.get("json_schema") or {}).get("schema"))
+    )
+
+    guardrail_headers = {
+        "X-Tomato-PII-Redacted": str(pii_count),
+        "X-Tomato-PII-Categories": ",".join(pii_categories),
+    }
+
+    if is_stream and not needs_schema_check:
         try:
             (
                 provider,
@@ -228,7 +284,7 @@ async def chat_completions(
                 chain,
                 chaos_triggered,
             ) = await open_routed_stream(
-                payload=payload,
+                payload=sanitized_payload,
                 requested_model=requested_model,
                 policy=policy,
                 chaos_header=x_tomato_chaos,
@@ -243,6 +299,7 @@ async def chat_completions(
                         "provider": exc.provider,
                     }
                 },
+                headers=guardrail_headers,
             )
 
         async def sse_generator() -> AsyncIterator[str]:
@@ -275,13 +332,18 @@ async def chat_completions(
                 "X-Tomato-Fallback": str(fallback_used).lower(),
                 "X-Tomato-Fallback-Chain": ",".join(chain),
                 "X-Tomato-Chaos-Triggered": str(chaos_triggered).lower(),
+                "X-Tomato-Schema-Repaired": "false",
+                **guardrail_headers,
             },
         )
 
+    # Non-streaming OR streaming+json_schema (buffered so invalid JSON can be repaired before sending)
     t0 = time.perf_counter()
+    call_payload = dict(sanitized_payload)
+    call_payload["stream"] = False
     try:
         outcome = await route_chat_completion(
-            payload=payload,
+            payload=call_payload,
             requested_model=requested_model,
             policy=policy,
             chaos_header=x_tomato_chaos,
@@ -296,19 +358,110 @@ async def chat_completions(
                     "provider": exc.provider,
                 }
             },
+            headers=guardrail_headers,
         )
 
+    # M5 Guardrail 3: JSON-schema output validation with ONE automatic repair retry.
+    schema_repaired = False
+    if needs_schema_check:
+        valid, err_reason = validate_json_schema_output(
+            outcome.result.response_json, response_format
+        )
+        if not valid:
+            schema_obj = (response_format.get("json_schema") or {}).get("schema") or {}
+            bad_choices = outcome.result.response_json.get("choices") or []
+            bad_output = (
+                ((bad_choices[0].get("message") or {}).get("content") or "")
+                if bad_choices
+                else ""
+            )
+            repair_payload = dict(call_payload)
+            repair_payload["messages"] = build_repair_messages(
+                sanitized_messages, str(bad_output), schema_obj, err_reason or "Invalid JSON"
+            )
+            logger.info(
+                "gateway_schema_repair team=%s reason=%r", team.slug, err_reason
+            )
+            try:
+                outcome = await route_chat_completion(
+                    payload=repair_payload,
+                    requested_model=requested_model,
+                    policy=policy,
+                    chaos_header=x_tomato_chaos,
+                )
+            except ProviderError as exc:
+                return JSONResponse(
+                    status_code=exc.status_code,
+                    content={
+                        "error": {
+                            "message": exc.message,
+                            "type": exc.error_type,
+                            "provider": exc.provider,
+                        }
+                    },
+                    headers={**guardrail_headers, "X-Tomato-Schema-Repaired": "true"},
+                )
+            valid2, err2 = validate_json_schema_output(
+                outcome.result.response_json, response_format
+            )
+            schema_repaired = True
+            if not valid2:
+                return JSONResponse(
+                    status_code=502,
+                    content={
+                        "error": {
+                            "message": f"Model output failed JSON schema validation after 1 repair retry: {err2}",
+                            "type": "schema_validation_error",
+                        }
+                    },
+                    headers={**guardrail_headers, "X-Tomato-Schema-Repaired": "true"},
+                )
+
     total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    resp_headers = {
+        "X-Tomato-Policy": policy,
+        "X-Tomato-Provider": outcome.result.provider,
+        "X-Tomato-Model": outcome.result.model,
+        "X-Tomato-Fallback": str(outcome.fallback_used).lower(),
+        "X-Tomato-Fallback-Chain": ",".join(outcome.fallback_chain),
+        "X-Tomato-Chaos-Triggered": str(outcome.chaos_triggered).lower(),
+        "X-Tomato-Latency-Ms": str(total_ms),
+        "X-Tomato-Schema-Repaired": str(schema_repaired).lower(),
+        **guardrail_headers,
+    }
+
+    if is_stream:
+        # Emit validated (and if needed repaired) JSON as OpenAI-compatible SSE chunks
+        data = outcome.result.response_json
+        cid = data.get("id", f"chatcmpl-{uuid.uuid4().hex[:12]}")
+        content_text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+
+        async def validated_sse() -> AsyncIterator[str]:
+            chunk1 = {
+                "id": cid,
+                "object": "chat.completion.chunk",
+                "model": outcome.result.model,
+                "choices": [{"index": 0, "delta": {"role": "assistant", "content": content_text}, "finish_reason": None}],
+            }
+            chunk2 = {
+                "id": cid,
+                "object": "chat.completion.chunk",
+                "model": outcome.result.model,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "usage": data.get("usage") or {},
+            }
+            yield f"data: {json.dumps(chunk1)}\n\n"
+            yield f"data: {json.dumps(chunk2)}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(
+            validated_sse(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive", **resp_headers},
+        )
+
     return JSONResponse(
         status_code=200,
         content=outcome.result.response_json,
-        headers={
-            "X-Tomato-Policy": policy,
-            "X-Tomato-Provider": outcome.result.provider,
-            "X-Tomato-Model": outcome.result.model,
-            "X-Tomato-Fallback": str(outcome.fallback_used).lower(),
-            "X-Tomato-Fallback-Chain": ",".join(outcome.fallback_chain),
-            "X-Tomato-Chaos-Triggered": str(outcome.chaos_triggered).lower(),
-            "X-Tomato-Latency-Ms": str(total_ms),
-        },
+        headers=resp_headers,
     )

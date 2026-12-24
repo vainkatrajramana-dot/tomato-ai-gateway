@@ -57,12 +57,18 @@ class OpenAICompatProvider(ProviderAdapter):
             "stop",
             "tools",
             "tool_choice",
-            "response_format",
             "presence_penalty",
             "frequency_penalty",
         ):
             if key in payload and payload[key] is not None:
                 body[key] = payload[key]
+        if payload.get("response_format") is not None:
+            rf = payload["response_format"]
+            # Groq's OpenAI-compat models reliably support json_object; gateway enforces full json_schema + repair.
+            if rf.get("type") == "json_schema" and self.name == "groq":
+                body["response_format"] = {"type": "json_object"}
+            else:
+                body["response_format"] = rf
         if stream:
             body["stream_options"] = {"include_usage": True}
         return body

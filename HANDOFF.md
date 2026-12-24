@@ -1,11 +1,11 @@
 # HANDOFF.md
 
 ## Current State
-- **Completed:** M1 (Gateway), M2 (routing, retries, circuit breaker, `X-Tomato-Chaos`, `"model": "auto"`, `/api/eval/*`), Step 3 (Live deploy at `https://tomato-ai-gateway-1egm.onrender.com` with `state_backend: "redis"` verified).
-- **In Progress:** Ready for Step 4 (**M5: Guardrails** — PII redaction, blocked topics, JSON schema repair retry).
-- **Not Yet Confirmed:** `/health` does not yet report `db_backend` (`postgres` vs `sqlite`) or restart persistence; will add `"db_backend"` to `/health` in Step 4.
-- **Not Yet Built:** M5, M3, M7, M6, M4, M8, Admin UI.
-- **Not Yet Enforced:** `rpm`, `budget_inr`, `blocked_topics` are saved by `/api/eval/team` but enforced in Steps 4 (M5) & 5 (M3).
+- **Completed:** M1 (Gateway), M2 (routing, retries, circuit breaker, `X-Tomato-Chaos`, `"model": "auto"`, `/api/eval/*`), Step 3 (Live deploy at `https://tomato-ai-gateway-1egm.onrender.com` with `state_backend: "redis"` verified), **M5 (Guardrails: PII redaction for phone/email/Aadhaar/PAN before provider & logs, `blocked_topics` 403 enforcement, JSON-schema validation with 1 automatic repair retry including `stream: true`)**.
+- **In Progress:** Ready for Step 5 (**M3: Budgets & Rate Limits** — per-key RPM, per-team ₹/token budgets, 429s, exact provider token accounting).
+- **Not Yet Confirmed:** Live Render deployment not yet re-tested with M5 until Render finishes deploying this push. `/health` does not yet report `db_backend`.
+- **Not Yet Built:** M3, M7, M6, M4, M8, Admin UI.
+- **Not Yet Enforced:** `rpm`, `budget_inr`, `token_budget` are saved by `/api/eval/team` and enforced in Step 5 (M3).
 
 ## Exact Contracts Kept
 - `POST /v1/chat/completions` (`Authorization: Bearer`, `stream: true`, `tools`, `"model": "auto"`)

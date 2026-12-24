@@ -4,17 +4,19 @@ This document grows step-by-step as each requirement is built. It always reflect
 
 ---
 
-## Current Architecture (Step 3 — Live on Render + Neon + Upstash Redis)
+## Current Architecture (Step 4 — M1 + M2 + M5 Live on Render)
 
 ```mermaid
 flowchart LR
   Client["Client / Grader"] -->|"Authorization: Bearer tmt_...\nOptional X-Tomato-Chaos"| GW["FastAPI Gateway\nPOST /v1/chat/completions"]
   Eval["Eval Harness"] -->|"POST /api/eval/team\nGET /api/eval/providers"| GW
   GW -->|"SHA-256 key + policy lookup"| DB[("SQLite (local)\nPostgres (prod)")]
-  GW --> Router["Router\n(cheapest / fastest / best_quality)"]
+  GW --> Guard["M5 Guardrails\nPII Redact + Blocked Topics"]
+  Guard --> Router["Router\n(cheapest / fastest / best_quality)"]
   Router <--> CB["Circuit Breaker + EWMA Latency\n(in-memory local / Redis prod)"]
   Router -->|"Primary or Fallback"| Groq["Groq API"]
   Router -->|"Primary or Fallback"| Gemini["Google Gemini API"]
+  Router --> Schema["JSON Schema Check\n+ 1 Auto-Repair Retry"]
 ```
 
 ### Planned Additions (Upcoming Steps)
@@ -66,3 +68,5 @@ stateDiagram-v2
 3. **Indicative pricing table:** USD-per-1M-token rates in `registry.py` are approximate defaults for `cheapest` ranking (will be documented/configurable when billing accounting lands in M3).
 4. **Redis with in-memory fallback:** Uses Redis when `REDIS_URL` is configured (so multiple Render workers share circuit-breaker state) and falls back cleanly to in-memory for zero-setup local dev.
 5. **Neon Postgres URL normalization:** `normalize_database_url()` converts `postgres://`/`postgresql://` with `sslmode=require` into `postgresql+asyncpg://` with `connect_args={"ssl": True}` so Render + Neon free-tier persists data across restarts.
+6. **M5 Guardrails before provider & logs:** PII (phone, email, Aadhaar via Verhoeff/context, PAN) is scrubbed into `[REDACTED_*]` placeholders before logging or forwarding upstream. `blocked_topics` returns HTTP `403` before any LLM call.
+7. **Streaming + `json_schema` buffering:** Normal streams pass chunks through live. When `response_format.type == "json_schema"` is sent with `stream: true`, the gateway buffers the JSON response so invalid JSON can be repaired (1 retry max) before emitting valid SSE chunks. For Groq, `json_schema` is downgraded to `json_object` upstream while the gateway enforces full JSON-schema validation.
