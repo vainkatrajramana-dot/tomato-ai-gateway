@@ -137,19 +137,19 @@ async def test_view_password_is_limited_to_dashboard_and_metrics(m7_env, monkeyp
 
     assert (await client.get("/dashboard", auth=viewer)).status_code == 200
     assert (await client.get("/api/metrics", auth=viewer)).status_code == 200
+    assert (await client.get("/", auth=viewer)).status_code == 200
+    assert (await client.get("/health", auth=viewer)).status_code == 200
+    assert (await client.get("/refund-agent", auth=viewer)).status_code == 200
 
     denied_requests = [
         ("GET", "/api/prompts", None),
         ("GET", "/api/evals/datasets", None),
-        ("GET", "/api/prompts/example/active", None),
         ("POST", "/api/prompts", {"name": "viewer-prompt", "system_template": "system"}),
         ("POST", "/api/prompts/example/versions", {"system_template": "system"}),
         ("POST", "/api/prompts/example/promote", {"version": 1}),
-        ("POST", "/api/prompts/example/render", {"variables": {}}),
         ("POST", "/api/evals/datasets", {"name": "viewer-set", "cases": []}),
         ("POST", "/api/evals/runs", {"prompt_name": "p", "dataset_name": "d", "versions": [1], "models": ["m"]}),
         ("POST", "/api/eval/team", {"name": "viewer-team"}),
-        ("GET", "/api/eval/providers", None),
     ]
     for method, path, body in denied_requests:
         response = await client.request(method, path, auth=viewer, json=body)
@@ -161,6 +161,14 @@ async def test_view_password_is_limited_to_dashboard_and_metrics(m7_env, monkeyp
         json={"name": "admin-prompt", "system_template": "system"},
     )
     assert admin_create.status_code == 201
+    admin_team = await client.post("/api/eval/team", auth=admin, json={"name": "admin-team"})
+    assert admin_team.status_code == 200
+
+    # These are intentionally public/read-only or test-hook routes; Basic Auth
+    # viewer credentials must not turn them into blanket 403 responses.
+    assert (await client.get("/api/prompts/example/active", auth=viewer)).status_code == 404
+    assert (await client.post("/api/prompts/example/render", auth=viewer, json={})).status_code == 404
+    assert (await client.get("/api/eval/providers", auth=viewer)).status_code == 200
 
     monkeypatch.setenv("DASHBOARD_PASSWORD", "")
     get_settings.cache_clear()

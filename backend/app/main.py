@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, List, Optional
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
@@ -79,38 +79,6 @@ app = FastAPI(
     version="0.5.0",
     lifespan=lifespan,
 )
-
-
-@app.middleware("http")
-async def restrict_view_password_scope(request: Request, call_next):
-    credentials = await _basic_auth(request)
-    settings = get_settings()
-    is_admin = bool(
-        credentials
-        and settings.dashboard_password
-        and secrets.compare_digest(
-            credentials.password, settings.dashboard_password
-        )
-    )
-    is_viewer = bool(
-        credentials
-        and settings.dashboard_view_password
-        and secrets.compare_digest(
-            credentials.password, settings.dashboard_view_password
-        )
-    )
-    if (
-        is_viewer
-        and not is_admin
-        and request.url.path not in {"/dashboard", "/api/metrics"}
-    ):
-        return JSONResponse(
-            status_code=403,
-            content={
-                "detail": "View-only dashboard credentials are limited to dashboard viewing."
-            },
-        )
-    return await call_next(request)
 
 
 async def authenticate_api_key(
@@ -204,6 +172,30 @@ def require_dashboard_view_auth(
         detail="Authentication required",
         headers={"WWW-Authenticate": 'Basic realm="Tomato AI Dashboard"'},
     )
+
+
+def reject_dashboard_view_write(
+    credentials: Optional[HTTPBasicCredentials] = Depends(_basic_auth),
+) -> None:
+    """Reject the view-only credential on the otherwise-public team creation hook."""
+    settings = get_settings()
+    if (
+        credentials
+        and settings.dashboard_view_password
+        and not (
+            settings.dashboard_password
+            and secrets.compare_digest(
+                credentials.password, settings.dashboard_password
+            )
+        )
+        and secrets.compare_digest(
+            credentials.password, settings.dashboard_view_password
+        )
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="View-only dashboard credentials cannot modify platform state.",
+        )
 
 
 def _require_eval_hooks() -> None:
@@ -872,6 +864,7 @@ class EvalTeamRequest(BaseModel):
 @app.post("/api/eval/team")
 async def eval_create_team(
     body: Optional[EvalTeamRequest] = Body(default=None),
+    _write_auth: None = Depends(reject_dashboard_view_write),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Required test hook: create a team with one API key and return {"api_key": "..."}."""
