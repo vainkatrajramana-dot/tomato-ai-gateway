@@ -9,6 +9,7 @@
 - **G2 local benchmark:** `backend/benchmarks/g2_stream_load.py` completed 50/50 mocked SSE streams with zero external provider calls. Two final runs measured gateway-overhead p95 of 1,880.74 ms and 3,254.43 ms. Default SQLAlchemy pool trial completed 15/50 before pool-checkout timeouts; full runs use a benchmark-only pool size of 100. Target (<50 ms) is missed.
 - **Live rerun (2026-12-25):** M6 completed 5 cases × 2 prompt versions × 2 models (20 provider calls; 0 provider errors); v2 promoted. Accuracy: v1 Groq 100%, Gemini 80%; v2 both 100%. M8 `TMT-1002` returned 200 with `lookup_order`; no refund was issued.
 - **Dashboard judge access:** README documents arbitrary username and Render `DASHBOARD_PASSWORD`; the credential must be shared privately and is not committed.
+- **Dashboard login recheck (2026-12-25):** Updated the ignored local `.env` setting; live `/dashboard` and `/api/metrics` both returned 200 using username `admin`. Password value remains uncommitted.
 
 ## Exact Contracts Kept
 - `POST /v1/chat/completions` (`Authorization: Bearer`, `stream: true`, `tools`, `"model": "auto"`)

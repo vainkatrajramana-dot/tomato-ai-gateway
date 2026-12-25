@@ -6,7 +6,7 @@ This document grows step-by-step as each requirement is built. It always reflect
 
 ## Current Architecture (M1–M8 implemented; M4 live verified; G2 measured)
 
-**Live verification:** M6 five-case, two-model eval completed with zero provider errors and v2 promotion; M8 ineligible-order check returned 200 and did not issue a refund. M4 identical Gemini requests returned `MISS` then `HIT`; authenticated dashboard metrics showed the cache-hit trace and updated hit rate.
+**Live verification:** M6 five-case, two-model eval completed with zero provider errors and v2 promotion; M8 ineligible-order check returned 200 and did not issue a refund. M4 identical Gemini requests returned `MISS` then `HIT`; authenticated dashboard and metrics logins returned 200.
 
 ```mermaid
 flowchart LR

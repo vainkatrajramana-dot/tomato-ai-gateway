@@ -5,7 +5,7 @@ AI gateway for Tomato with routing, fallback, budgets and tracing.
 OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · Scale (Round 2)**.
 
 > **Live Link:** https://tomato-ai-gateway-1egm.onrender.com
-> **Judge dashboard login:** Open `/dashboard`; use `admin` (any username works) and the password configured as `DASHBOARD_PASSWORD` in Render. The password is intentionally not in this repository; the project owner must share it with judges privately. If the variable is unset, the dashboard returns `503`.
+> **Test logins — demo dashboard:** Open `/dashboard`; use `admin` (any username works) and the password configured as `DASHBOARD_PASSWORD` in Render. The live password is intentionally not committed; the project owner must share it with judges privately. If the variable is unset, the dashboard returns `503`.
 
 ---
 
