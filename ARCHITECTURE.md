@@ -29,13 +29,26 @@ flowchart LR
   Worker --> DB
   Admin["Admin Browser"] -->|"HTTP Basic Auth"| Dash["/dashboard & /api/metrics"]
   Dash --> DB
+  Admin -->|"M6 prompt/eval API"| Prompts["/api/prompts/*\n/api/evals/*"]
+  GW -->|"M3 authenticated usage"| Usage["GET /api/usage"]
   Browser["Refund Agent Page"] -->|"Team Bearer key"| Agent["/api/agent/refunds"]
   Agent -->|"lookup_order / issue_refund"| Orders[("In-memory mock orders")]
   Agent -->|"Each model turn via existing chat handler"| GW
 ```
 
+## Exact M1–M8 Endpoint Contract
+
+- **M1:** `GET /health`, `GET /v1/models`, `POST /v1/chat/completions` (Bearer key; SSE and tools).
+- **M2:** `POST /api/eval/team`, `GET /api/eval/providers`, `X-Tomato-Chaos: fail-provider=<name>`.
+- **M3:** `GET /api/usage`; limits are enforced on `POST /v1/chat/completions`.
+- **M4:** `X-Tomato-Cache: HIT|MISS|BYPASS`; cache-hit rate is exposed by `GET /api/metrics`.
+- **M5:** guardrails apply on `POST /v1/chat/completions`.
+- **M6:** `GET, POST /api/prompts`; `POST /api/prompts/{name}/versions`; `GET /api/prompts/{name}/active`; `POST /api/prompts/{name}/render`; `POST /api/prompts/{name}/promote`; `GET, POST /api/evals/datasets`; `GET, POST /api/evals/runs`; `GET /api/evals/runs/{run_id}`.
+- **M7:** `GET /`, `GET /dashboard`, `GET /api/metrics`, `GET /api/providers/status`.
+- **M8:** `GET /refund-agent`, `POST /api/agent/refunds`; tool names `lookup_order` and `issue_refund`.
+
 ### Remaining Planned Addition
-- G1–G3: Admin UI, load test, and shadow traffic.
+- G1–G3: Admin UI, 50-stream load test, and shadow traffic remain unimplemented.
 
 ---
 
@@ -78,7 +91,7 @@ stateDiagram-v2
 
 1. **Cross-provider failover first:** `rank_candidates()` places the best model from each *distinct* provider ahead of backup models on the same provider so an entire provider outage fails over immediately.
 2. **Streaming fallback before first byte:** On `stream: true`, `open_routed_stream()` reads the first chunk before returning HTTP `200`. If the primary returns `429`/`5xx`/timeout/chaos, it switches providers seamlessly before the client sees any partial stream.
-3. **Indicative pricing table:** USD-per-1M-token rates in `registry.py` are approximate defaults for `cheapest` ranking (will be documented/configurable when billing accounting lands in M3).
+3. **Indicative pricing table:** USD-per-1M-token rates in `registry.py` are approximate defaults for `cheapest` ranking; usage and INR budget accounting are implemented separately in M3.
 4. **Redis with in-memory fallback:** Uses Redis when `REDIS_URL` is configured (so multiple Render workers share circuit-breaker state) and falls back cleanly to in-memory for zero-setup local dev.
 5. **Neon Postgres URL normalization:** `normalize_database_url()` converts `postgres://`/`postgresql://` with `sslmode=require` into `postgresql+asyncpg://` with `connect_args={"ssl": True}` so Render + Neon free-tier persists data across restarts.
 6. **M5 Guardrails before provider & logs:** PII (phone, email, Aadhaar via Verhoeff/context, PAN) is scrubbed into `[REDACTED_*]` placeholders before logging or forwarding upstream. `blocked_topics` returns HTTP `403` before any LLM call.

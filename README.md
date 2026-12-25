@@ -13,32 +13,30 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 
 | ID | Requirement | Status | Notes |
 | :--- | :--- | :--- | :--- |
-| **M1** | Gateway: `/v1/chat/completions`, SSE streaming, tool calls, 2+ real providers, per-team API keys | Verified live (with 1 note) | Groq (`openai/gpt-oss-20b`, `openai/gpt-oss-120b`) and Gemini (`gemini-3.5-flash-lite`) passed live chat, SSE streaming, and tool calls. `gemini-3.8-flash` returned upstream 504/503 ("high demand") during test — fallback comes in Step 2 (M2). |
-| **M2** | Routing policies (`cheapest`, `fastest`, `best_quality`), fallback, retries, circuit breaker, chaos header, test hooks | Verified live | Unit tests (11/11) + live Groq/Gemini chaos failover passed for both normal chat and SSE streaming. `POST /api/eval/team` stores `rpm`, `budget_inr`, and `blocked_topics` now; enforcement comes in Steps 4 (M5) & 5 (M3). |
-| **Deploy** | Live free-tier deployment (Render + Neon Postgres + Upstash Redis) | Verified live | Live at `https://tomato-ai-gateway-1egm.onrender.com`; `/health` confirms `groq`, `gemini`, and `state_backend: "redis"`. Chat, SSE, tool calls, eval hooks, and chaos failover passed live. `db_backend` check to be added in Step 4. |
-| **M5** | Guardrails (PII redaction, blocked topics, JSON schema repair retry) | Verified live | Live Render tests passed: PII redaction (4/4 fake types), `blocked_topics` 403 on chat & stream, JSON schema chat & stream. Auto-repair retry verified by unit test (live LLM answered valid JSON on try 1). |
+| **M1** | Gateway: `/v1/chat/completions`, SSE streaming, tool calls, 2+ real providers, per-team API keys | Verified live | Groq (`openai/gpt-oss-20b`, `openai/gpt-oss-120b`) and Gemini (`gemini-3.5-flash-lite`) passed live chat, SSE streaming, and tool calls. `gemini-3.8-flash` returned upstream 504/503 during an earlier test; M2 fallback is implemented and verified. |
+| **M2** | Routing policies (`cheapest`, `fastest`, `best_quality`), fallback, retries, circuit breaker, chaos header, test hooks | Verified live | Automatic fallback covers 429, 5xx, timeout, and chaos failures, with retries/backoff and circuit-breaker state. Unit and live Groq/Gemini chaos failover passed for chat and SSE. |
+| **Deploy** | Live free-tier deployment (Render + Neon Postgres + Upstash Redis) | Verified live | Live at `https://tomato-ai-gateway-1egm.onrender.com`; `/health` confirms Groq/Gemini, Redis state, Postgres database, and Redis Streams tracing. |
+| **M5** | Guardrails (PII redaction, blocked topics, JSON schema repair retry) | Verified live | Phone, email, Aadhaar, and PAN patterns are redacted before providers/logging. Live tests passed for redaction, blocked-topic 403s, and JSON-schema chat/stream; repair retry is unit-tested. |
 | **M3** | Budgets & rate limits (per-team ₹/tokens, per-key RPM, 429s) | Verified live | Live Render tests passed: `db_backend: "postgres"`, `state_backend: "redis"`, INR `429`, token `429`, RPM `429` (`Retry-After`), exact token match (`117`) on chat & streaming. |
-| **M7** | Observability (async trace pipeline + dashboard) | Live (`401` auth verified) | `trace_backend: "redis_streams"`, `/` returns `200`, `/dashboard` & `/api/metrics` return `401` without password. Sent 4 live requests (`M7-Live-Check`); refresh `/dashboard` to confirm count. |
-| **M6** | Prompt registry & evals (v1 vs v2 across 2 models, promote live) | Verified live | Live prompt v1/v2 creation, one-case eval across `openai/gpt-oss-20b` and `gemini-3.5-flash-lite` (4 comparisons, 0 provider errors), and promotion to v2 passed. |
+| **M7** | Observability (async trace pipeline + dashboard) | Verified live | Async traces record route, provider, tokens, INR cost, latency, cache hit, and fallback. Dashboard reports p50/p95 latency, error rate, spend by team, and cache-hit rate. `trace_backend: "redis_streams"`; dashboard and metrics require Basic Auth. |
+| **M6** | Prompt registry & evals (v1 vs v2 across 2 models, promote live) | Verified live | Evaluations compare accuracy, latency, and cost. Live prompt v1/v2 creation, a one-case two-model eval (4 comparisons, 0 provider errors), and promotion to v2 passed. |
 | **M4** | Semantic cache (embeddings, threshold, TTL, team isolation) | Verified live | Gemini `gemini-embedding-2` embeddings run only after M5 PII redaction. Matching is scoped by team, requested/resolved model, exact system prompt, routing policy, and generation settings. Default cosine threshold `0.92`; default TTL `300s`. Tool calls, multi-turn, personal/time-sensitive prompts, streams, and failed completions bypass storage. Live identical Gemini requests returned `MISS` then `HIT`; authenticated dashboard metrics showed the hit trace and updated cache-hit rate. |
 | **M8** | Refund-resolution reference agent through gateway | Live verified | Real-provider local tool rounds passed for Groq and Gemini, including Gemini thought signatures. Live `/api/agent/refunds` returned 200 for `TMT-1001` and `TMT-1002`; a repeated `TMT-1001` lookup made no second refund action. |
-| **G1–G3** | Admin UI, 50-stream load test, shadow traffic | ⏳ Pending | After M8 |
-| **Bonus** | MCP server, Hindi PII, A/B routing | ⏳ Pending | After M8 |
+| **G1–G3** | Admin UI, 50-stream load test, shadow traffic | ⏳ Pending | Optional brief items; not implemented. |
+| **Bonus** | MCP server, Hindi PII, A/B routing | ⏳ Pending | Optional brief items; not implemented. |
 
 ---
 
-## Exact Required Endpoints & Headers
+## Exact M1–M8 Endpoint Contract
 
-- `POST /v1/chat/completions` — OpenAI-compatible API (`Authorization: Bearer <key>`, `stream: true`, `tools`)
-- `GET /v1/models` — list configured models (`Authorization: Bearer <key>`)
-- `GET /health` — health check and configured provider names (never returns secrets)
-- `X-Tomato-Chaos: fail-provider=<name>` — forces that provider to fail for *that request only* and triggers fallback without opening the global circuit breaker
-- `POST /api/eval/team` — creates a team + 1 API key (`rpm`, `budget_inr`, `blocked_topics`, `routing_policy` optional) and returns `{"api_key": "..."}` (gated by `ENABLE_EVAL_HOOKS=true`)
-- `GET /api/eval/providers` — returns `{"providers": ["groq", "gemini"]}` matching chaos header names (gated by `ENABLE_EVAL_HOOKS=true`)
-- `GET /api/providers/status` — live circuit breaker state and rolling EWMA latency per provider
-- `GET /refund-agent` — simple refund-resolution web page (enter a team API key)
-- `POST /api/agent/refunds` — refund agent, authenticated with `Authorization: Bearer <key>`; tools: `lookup_order`, `issue_refund`
-- `X-Tomato-Cache` — successful completion indicates `HIT`, `MISS`, or `BYPASS`
+- **M1:** `GET /health`; `GET /v1/models`; `POST /v1/chat/completions` — OpenAI-compatible API with `Authorization: Bearer <key>`, SSE (`stream: true`), and tools.
+- **M2:** `POST /api/eval/team`; `GET /api/eval/providers` (both gated by `ENABLE_EVAL_HOOKS=true`); `X-Tomato-Chaos: fail-provider=<name>`; unknown `"model": "auto"` routes by team policy.
+- **M3:** `GET /api/usage` — authenticated team usage and configured limits; budget and RPM rejections are returned on `POST /v1/chat/completions`.
+- **M4:** `X-Tomato-Cache: HIT|MISS|BYPASS` on successful chat completions; hit rate is in `/api/metrics`.
+- **M5:** PII redaction, blocked topics, and JSON-schema repair apply on `POST /v1/chat/completions`.
+- **M6:** `GET, POST /api/prompts`; `POST /api/prompts/{name}/versions`; `GET /api/prompts/{name}/active`; `POST /api/prompts/{name}/render`; `POST /api/prompts/{name}/promote`; `GET, POST /api/evals/datasets`; `GET, POST /api/evals/runs`; `GET /api/evals/runs/{run_id}`.
+- **M7:** `GET /`; `GET /dashboard`; `GET /api/metrics`; `GET /api/providers/status`. Dashboard and metrics use HTTP Basic Auth.
+- **M8:** `GET /refund-agent`; `POST /api/agent/refunds` with `Authorization: Bearer <key>`; tools are exactly `lookup_order` and `issue_refund`.
 
 The demo orders are `TMT-1001` (delivered/refundable), `TMT-1002` (still preparing), and `TMT-1003` (already refunded). Refund execution checks the order state in the mock database; every model turn runs through `/v1/chat/completions`, so gateway limits and dashboard tracing apply.
 
@@ -124,3 +122,4 @@ Expected: `MISS`, then `HIT`. Repeat with a different system prompt, model, or g
 | 2026-12-24 | Copilot SDK | Reproduced M8 tool flows locally with real Groq/Gemini providers and hardened the agent | Direct two-turn tool handoffs passed; Gemini thought signatures were preserved. Unexpected M8 failures now return 502 instead of 500, and concurrent duplicate refunds are blocked. |
 | 2026-12-24 | Copilot SDK | Verified M8 live after session and duplicate-refund fixes | Live `TMT-1001` and `TMT-1002` both returned 200; repeated `TMT-1001` made no second refund action. |
 | 2026-12-25 | Copilot SDK | Built and deployed M4 semantic cache with Gemini embeddings, team isolation, threshold/TTL, PII-redaction ordering, and trace-backed dashboard hit rate | Full suite (31 tests) passed; live identical Gemini requests returned `MISS` then `HIT` (200 each), and authenticated dashboard metrics showed the hit trace. |
+| 2026-12-25 | Copilot SDK | Audited live M1–M8 OpenAPI routes, auth gates, docs, and tracked Git history for secrets | All 23 live OpenAPI path/method pairs are documented; chat, SSE, chaos fallback, synthetic PII redaction, blocked-topic 403, budget 429, and auth probes passed. Secret-pattern scan found no matches in tracked files/history and no `.env` file in history. |

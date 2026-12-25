@@ -223,6 +223,7 @@ __marimo__/
 .streamlit/secrets.toml
 
 # --- Extra rules for Tomato AI Gateway ---
+BRIEF.md
 .env.local
 .env.*.local
 *.pem
