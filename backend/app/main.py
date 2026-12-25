@@ -248,87 +248,110 @@ async def resolve_refund(
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Run a bounded refund-agent tool loop, with each model turn through this gateway."""
-    messages: List[Dict[str, Any]] = [
-        {
-            "role": "system",
-            "content": (
-                "You are Tomato's refund-resolution agent. Use lookup_order before deciding. "
-                "A refund can be issued only by issue_refund and only for a delivered, "
-                "not-yet-refunded order. Do not claim a refund succeeded unless the tool confirms it. "
-                "Explain the outcome briefly."
-            ),
-        },
-        {
-            "role": "user",
-            "content": f"Order ID: {req.order_id}\nCustomer issue: {req.reason}",
-        },
-    ]
-    tool_results: List[Dict[str, Any]] = []
-    team, _api_key = auth
-    target_order_id = req.order_id.strip().upper()
-    order_was_looked_up = False
-
-    for _ in range(4):
-        response = await chat_completions(
+    try:
+        messages: List[Dict[str, Any]] = [
             {
-                "model": "auto",
-                "messages": messages,
-                "tools": REFUND_TOOLS,
-                "tool_choice": "auto",
+                "role": "system",
+                "content": (
+                    "You are Tomato's refund-resolution agent. Use lookup_order before deciding. "
+                    "A refund can be issued only by issue_refund and only for a delivered, "
+                    "not-yet-refunded order. Do not claim a refund succeeded unless the tool confirms it. "
+                    "Explain the outcome briefly."
+                ),
             },
-            auth=auth,
-            db=db,
-            x_tomato_chaos=None,
-        )
-        if not isinstance(response, JSONResponse):
-            raise HTTPException(status_code=502, detail="Gateway returned an unexpected response.")
-        data = json.loads(response.body)
-        if response.status_code >= 400:
-            raise HTTPException(status_code=response.status_code, detail=data)
-        choices = data.get("choices") or []
-        if not choices or not isinstance(choices[0].get("message"), dict):
-            raise HTTPException(status_code=502, detail="Gateway returned no assistant message.")
-        assistant = choices[0]["message"]
-        calls = assistant.get("tool_calls") or []
-        if not calls:
-            return {
-                "order_id": req.order_id,
-                "resolution": assistant.get("content") or "",
-                "tool_results": tool_results,
-                "team": team.name,
-            }
+            {
+                "role": "user",
+                "content": f"Order ID: {req.order_id}\nCustomer issue: {req.reason}",
+            },
+        ]
+        tool_results: List[Dict[str, Any]] = []
+        team, _api_key = auth
+        target_order_id = req.order_id.strip().upper()
+        order_was_looked_up = False
 
-        messages.append(assistant)
-        for call in calls:
-            function = call.get("function") or {}
-            name = function.get("name", "")
-            try:
-                arguments = json.loads(function.get("arguments") or "{}")
-            except json.JSONDecodeError:
-                arguments = {}
-            if not isinstance(arguments, dict):
-                result = {"error": "Tool arguments must be a JSON object."}
-            elif str(arguments.get("order_id", "")).strip().upper() != target_order_id:
-                result = {"error": "This request can access only its submitted order ID."}
-            elif name == "issue_refund" and not order_was_looked_up:
-                result = {"error": "Look up the order before requesting a refund."}
-            else:
-                result = execute_refund_tool(name, arguments)
-                if name == "lookup_order" and result.get("order"):
-                    order_was_looked_up = True
-            tool_results.append({"tool": name, "result": result})
-            messages.append(
+        for _ in range(4):
+            response = await chat_completions(
                 {
-                    "role": "tool",
-                    "tool_call_id": call.get("id", ""),
-                    "content": json.dumps(result),
-                }
+                    "model": "auto",
+                    "messages": messages,
+                    "tools": REFUND_TOOLS,
+                    "tool_choice": "auto",
+                },
+                auth=auth,
+                db=db,
+                x_tomato_chaos=None,
             )
+            if not isinstance(response, JSONResponse):
+                raise HTTPException(status_code=502, detail="Gateway returned an unexpected refund-agent response.")
+            data = json.loads(response.body)
+            if response.status_code >= 400:
+                raise HTTPException(
+                    status_code=response.status_code,
+                    detail={
+                        "error": "Refund agent could not reach the gateway.",
+                        "gateway_status": response.status_code,
+                    },
+                )
+            choices = data.get("choices") or []
+            if not choices or not isinstance(choices[0].get("message"), dict):
+                raise HTTPException(status_code=502, detail="Refund agent received no assistant message from the gateway.")
+            assistant = choices[0]["message"]
+            calls = assistant.get("tool_calls") or []
+            if not calls:
+                return {
+                    "order_id": req.order_id,
+                    "resolution": assistant.get("content") or "",
+                    "tool_results": tool_results,
+                    "team": team.name,
+                }
 
-    raise HTTPException(
-        status_code=502,
-        detail="Agent exceeded the tool-call limit without a final resolution.",
-    )
+            messages.append(assistant)
+            for call in calls:
+                if not isinstance(call, dict):
+                    raise HTTPException(status_code=502, detail="Refund agent received an invalid tool call.")
+                function = call.get("function") or {}
+                name = function.get("name", "") if isinstance(function, dict) else ""
+                raw_arguments = function.get("arguments") if isinstance(function, dict) else None
+                if isinstance(raw_arguments, dict):
+                    arguments = raw_arguments
+                elif isinstance(raw_arguments, str):
+                    try:
+                        arguments = json.loads(raw_arguments)
+                    except json.JSONDecodeError:
+                        arguments = {}
+                else:
+                    arguments = {}
+                if not isinstance(arguments, dict):
+                    result = {"error": "Tool arguments must be a JSON object."}
+                elif str(arguments.get("order_id", "")).strip().upper() != target_order_id:
+                    result = {"error": "This request can access only its submitted order ID."}
+                elif name == "issue_refund" and not order_was_looked_up:
+                    result = {"error": "Look up the order before requesting a refund."}
+                else:
+                    result = await execute_refund_tool(name, arguments)
+                    if name == "lookup_order" and result.get("order"):
+                        order_was_looked_up = True
+                tool_results.append({"tool": name, "result": result})
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": str(call.get("id") or ""),
+                        "content": json.dumps(result),
+                    }
+                )
+
+        raise HTTPException(
+            status_code=502,
+            detail="Refund agent exceeded the tool-call limit without a final resolution.",
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("refund_agent_failed order_id=%s", req.order_id)
+        raise HTTPException(
+            status_code=502,
+            detail="Refund agent encountered an unexpected gateway or tool error.",
+        ) from exc
 
 
 @app.get("/health")

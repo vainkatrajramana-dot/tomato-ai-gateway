@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import os
@@ -156,3 +157,38 @@ async def test_refund_agent_tools_gateway_traces_and_web_page(m8_env):
     assert dashboard.status_code == 200
     assert "Refund Agent" in dashboard.text
     assert "Recent Traces" in dashboard.text
+
+
+async def test_refund_agent_never_returns_500_and_duplicate_refund_is_blocked(m8_env, monkeypatch):
+    client, _ = m8_env
+    reset_orders()
+    api_key = (
+        await client.post("/api/eval/team", json={"name": "Refund Agent Failure"})
+    ).json()["api_key"]
+    headers = {"Authorization": f"Bearer {api_key}"}
+
+    from app import main as app_main
+    from app.refund_agent import execute_tool
+
+    async def broken_chat(*_args, **_kwargs):
+        raise RuntimeError("simulated provider parsing failure")
+
+    original_chat = app_main.chat_completions
+    monkeypatch.setattr(app_main, "chat_completions", broken_chat)
+    failure = await client.post(
+        "/api/agent/refunds",
+        headers=headers,
+        json={"order_id": "TMT-1001", "reason": "Test clear failure"},
+    )
+    assert failure.status_code == 502
+    assert failure.json()["detail"] == "Refund agent encountered an unexpected gateway or tool error."
+
+    reset_orders()
+    app_main.chat_completions = original_chat
+    first, second = await asyncio.gather(
+        execute_tool("issue_refund", {"order_id": "TMT-1001", "reason": "first"}),
+        execute_tool("issue_refund", {"order_id": "TMT-1001", "reason": "second"}),
+    )
+    outcomes = sorted([first, second], key=lambda item: item.get("refunded") is True)
+    assert sum(1 for item in (first, second) if item.get("refunded") is True) == 1
+    assert sum(1 for item in (first, second) if "already been refunded" in item.get("error", "")) == 1

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict
 
 
@@ -25,6 +26,10 @@ ORDERS: Dict[str, Dict[str, Any]] = {
         "total_inr": 210.0,
         "refunded": True,
     },
+}
+
+_ORDER_LOCKS: Dict[str, asyncio.Lock] = {
+    order_id: asyncio.Lock() for order_id in ORDERS
 }
 
 TOOLS = [
@@ -60,25 +65,29 @@ TOOLS = [
 ]
 
 
-def execute_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+async def execute_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
     order_id = str(arguments.get("order_id", "")).strip().upper()
-    order = ORDERS.get(order_id)
+    lock = _ORDER_LOCKS.setdefault(order_id, asyncio.Lock())
     if name == "lookup_order":
-        return {"order": order} if order else {"error": "Order not found."}
+        async with lock:
+            order = ORDERS.get(order_id)
+            return {"order": dict(order)} if order else {"error": "Order not found."}
     if name == "issue_refund":
-        if not order:
-            return {"error": "Order not found; no refund was issued."}
-        if order["status"] != "delivered":
-            return {"error": "Only delivered orders are eligible; no refund was issued."}
-        if order["refunded"]:
-            return {"error": "This order has already been refunded."}
-        order["refunded"] = True
-        order["refund_reason"] = str(arguments.get("reason", ""))[:240]
-        return {
-            "refunded": True,
-            "order_id": order_id,
-            "amount_inr": order["total_inr"],
-        }
+        async with lock:
+            order = ORDERS.get(order_id)
+            if not order:
+                return {"error": "Order not found; no refund was issued."}
+            if order["status"] != "delivered":
+                return {"error": "Only delivered orders are eligible; no refund was issued."}
+            if order["refunded"]:
+                return {"error": "This order has already been refunded."}
+            order["refunded"] = True
+            order["refund_reason"] = str(arguments.get("reason", ""))[:240]
+            return {
+                "refunded": True,
+                "order_id": order_id,
+                "amount_inr": order["total_inr"],
+            }
     return {"error": "Unknown tool."}
 
 

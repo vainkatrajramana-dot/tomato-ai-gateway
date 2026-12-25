@@ -6,7 +6,7 @@ This document grows step-by-step as each requirement is built. It always reflect
 
 ## Current Architecture (M1–M8 implemented locally; M4 pending)
 
-**Live verification (2026-12-24):** M6 prompt versioning, a two-model eval, and promotion to v2 passed. M8 `/refund-agent` loads, but two refund-agent API requests returned HTTP 500; only the first gateway completion trace was confirmed.
+**Live verification (2026-12-24):** M6 prompt versioning, a two-model eval, and promotion to v2 passed. M8 `/refund-agent` loads, but two refund-agent API requests previously returned HTTP 500. Real-provider local tool rounds pass for Groq and Gemini, including Gemini thought signatures; the fix makes failures return clear 502 responses and protects mock refunds from duplicate mutation.
 
 ```mermaid
 flowchart LR
