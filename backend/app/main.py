@@ -249,6 +249,7 @@ async def resolve_refund(
 ) -> Dict[str, Any]:
     """Run a bounded refund-agent tool loop, with each model turn through this gateway."""
     try:
+        stage = "initializing"
         messages: List[Dict[str, Any]] = [
             {
                 "role": "system",
@@ -270,6 +271,7 @@ async def resolve_refund(
         order_was_looked_up = False
 
         for _ in range(4):
+            stage = "gateway_turn"
             response = await chat_completions(
                 {
                     "model": "auto",
@@ -283,6 +285,7 @@ async def resolve_refund(
             )
             if not isinstance(response, JSONResponse):
                 raise HTTPException(status_code=502, detail="Gateway returned an unexpected refund-agent response.")
+            stage = "gateway_response_parse"
             data = json.loads(response.body)
             if response.status_code >= 400:
                 raise HTTPException(
@@ -311,6 +314,7 @@ async def resolve_refund(
                     raise HTTPException(status_code=502, detail="Refund agent received an invalid tool call.")
                 function = call.get("function") or {}
                 name = function.get("name", "") if isinstance(function, dict) else ""
+                stage = f"tool_{name or 'unknown'}"
                 raw_arguments = function.get("arguments") if isinstance(function, dict) else None
                 if isinstance(raw_arguments, dict):
                     arguments = raw_arguments
@@ -347,10 +351,14 @@ async def resolve_refund(
     except HTTPException:
         raise
     except Exception as exc:
-        logger.exception("refund_agent_failed order_id=%s", req.order_id)
+        logger.exception("refund_agent_failed order_id=%s stage=%s", req.order_id, stage)
         raise HTTPException(
             status_code=502,
-            detail="Refund agent encountered an unexpected gateway or tool error.",
+            detail={
+                "error": "Refund agent encountered an unexpected gateway or tool error.",
+                "stage": stage,
+                "error_type": exc.__class__.__name__,
+            },
         ) from exc
 
 

@@ -181,7 +181,9 @@ async def test_refund_agent_never_returns_500_and_duplicate_refund_is_blocked(m8
         json={"order_id": "TMT-1001", "reason": "Test clear failure"},
     )
     assert failure.status_code == 502
-    assert failure.json()["detail"] == "Refund agent encountered an unexpected gateway or tool error."
+    detail = failure.json()["detail"]
+    assert detail["stage"] == "gateway_turn"
+    assert detail["error_type"] == "RuntimeError"
 
     reset_orders()
     app_main.chat_completions = original_chat
