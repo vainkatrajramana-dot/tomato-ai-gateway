@@ -284,7 +284,13 @@ async def resolve_refund(
                 x_tomato_chaos=None,
             )
             if not isinstance(response, JSONResponse):
-                raise HTTPException(status_code=502, detail="Gateway returned an unexpected refund-agent response.")
+                raise HTTPException(
+                    status_code=502,
+                    detail={
+                        "error": "Gateway returned an unexpected refund-agent response.",
+                        "stage": "gateway_response_parse",
+                    },
+                )
             stage = "gateway_response_parse"
             data = json.loads(response.body)
             if response.status_code >= 400:
@@ -293,11 +299,18 @@ async def resolve_refund(
                     detail={
                         "error": "Refund agent could not reach the gateway.",
                         "gateway_status": response.status_code,
+                        "stage": "gateway_turn",
                     },
                 )
             choices = data.get("choices") or []
             if not choices or not isinstance(choices[0].get("message"), dict):
-                raise HTTPException(status_code=502, detail="Refund agent received no assistant message from the gateway.")
+                raise HTTPException(
+                    status_code=502,
+                    detail={
+                        "error": "Refund agent received no assistant message from the gateway.",
+                        "stage": "gateway_response_parse",
+                    },
+                )
             assistant = choices[0]["message"]
             calls = assistant.get("tool_calls") or []
             if not calls:
@@ -311,7 +324,13 @@ async def resolve_refund(
             messages.append(assistant)
             for call in calls:
                 if not isinstance(call, dict):
-                    raise HTTPException(status_code=502, detail="Refund agent received an invalid tool call.")
+                    raise HTTPException(
+                        status_code=502,
+                        detail={
+                            "error": "Refund agent received an invalid tool call.",
+                            "stage": "tool_response_parse",
+                        },
+                    )
                 function = call.get("function") or {}
                 name = function.get("name", "") if isinstance(function, dict) else ""
                 stage = f"tool_{name or 'unknown'}"
@@ -346,7 +365,10 @@ async def resolve_refund(
 
         raise HTTPException(
             status_code=502,
-            detail="Refund agent exceeded the tool-call limit without a final resolution.",
+            detail={
+                "error": "Refund agent exceeded the tool-call limit without a final resolution.",
+                "stage": "tool_loop_limit",
+            },
         )
     except HTTPException:
         raise
