@@ -4,9 +4,9 @@ This document grows step-by-step as each requirement is built. It always reflect
 
 ---
 
-## Current Architecture (M1–M8 implemented; M4 live verified)
+## Current Architecture (M1–M8 implemented; M4 live verified; G2 measured)
 
-**Live verification:** M6 prompt versioning, two-model eval, and promotion passed; M8 live refund checks passed for `TMT-1001` and `TMT-1002`. M4 identical Gemini requests returned `MISS` then `HIT` (HTTP 200); authenticated dashboard metrics showed the cache-hit trace and updated hit rate.
+**Live verification:** M6 five-case, two-model eval completed with zero provider errors and v2 promotion; M8 ineligible-order check returned 200 and did not issue a refund. M4 identical Gemini requests returned `MISS` then `HIT`; authenticated dashboard metrics showed the cache-hit trace and updated hit rate.
 
 ```mermaid
 flowchart LR
@@ -48,7 +48,7 @@ flowchart LR
 - **M8:** `GET /refund-agent`, `POST /api/agent/refunds`; tool names `lookup_order` and `issue_refund`.
 
 ### Remaining Planned Addition
-- G1–G3: Admin UI, 50-stream load test, and shadow traffic remain unimplemented.
+- G1: Admin UI and G3: shadow traffic remain unimplemented. G2's local mock run measured 1.88–3.25 s gateway-overhead p95, missing the 50 ms target; setup and limitations are in README.md.
 
 ---
 
