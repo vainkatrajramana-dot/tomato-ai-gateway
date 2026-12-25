@@ -4,9 +4,9 @@ This document grows step-by-step as each requirement is built. It always reflect
 
 ---
 
-## Current Architecture (M1–M8 implemented locally; M4 live verification pending)
+## Current Architecture (M1–M8 implemented; M4 live verified)
 
-**Live verification:** M6 prompt versioning, two-model eval, and promotion passed; M8 live refund checks passed for `TMT-1001` and `TMT-1002`. M4 code and tests pass locally; its live deployment is pending.
+**Live verification:** M6 prompt versioning, two-model eval, and promotion passed; M8 live refund checks passed for `TMT-1001` and `TMT-1002`. M4 identical Gemini requests returned `MISS` then `HIT` (HTTP 200); authenticated dashboard metrics showed the cache-hit trace and updated hit rate.
 
 ```mermaid
 flowchart LR

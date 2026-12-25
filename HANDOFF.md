@@ -2,10 +2,10 @@
 
 ## Current State
 - **Completed:** M1 (Gateway), M2 (routing, retries, circuit breaker, `X-Tomato-Chaos`, `"model": "auto"`, `/api/eval/*`), Step 3 (Live deploy at `https://tomato-ai-gateway-1egm.onrender.com`, Redis + Neon Postgres verified), M5 (verified live), M3 (verified live), **M7 (live: `trace_backend: "redis_streams"`, `/` 200, `/dashboard` & `/api/metrics` 401 without password; 4 live test requests sent under `M7-Live-Check` — user should refresh `/dashboard` to confirm 4 traces saved)**, **M6 (Prompt Registry & Background Evals: versioned prompts w/ `{{variables}}`, promote live w/o redeploy, eval datasets, background v1 vs v2 across 2 models on accuracy/latency/cost)**, **M8 (local refund-resolution agent: gateway-backed tools, mock orders, web page, dashboard traces; 28/28 tests pass)**.
-- **Completed locally:** M4 semantic cache using Gemini embeddings, post-PII-redaction input, team/model/system/settings isolation, configurable similarity threshold and TTL, safe bypass rules, and M7 dashboard hit-rate traces. Live deployment verification is pending.
+- **Completed and verified live:** M4 semantic cache using Gemini embeddings, post-PII-redaction input, team/model/system/settings isolation, configurable similarity threshold and TTL, safe bypass rules, and M7 dashboard hit-rate traces. Identical live Gemini requests returned `MISS` then `HIT` (both HTTP 200); authenticated `/api/metrics` showed the cache-hit trace and updated rate.
 - **Live verification (2026-12-24):** M6 created prompt versions 1 and 2, completed a 4-comparison eval on two models with 0 provider errors, and promoted v2. M8 `/api/agent/refunds` returned 200 for `TMT-1001` and `TMT-1002`; a repeated `TMT-1001` lookup made no second refund action.
 - **Live test artifacts:** Live M8 and M6 test teams are left intact. TMT-1001 is refunded after the live success test.
-- **Not Yet Confirmed:** M4 live cold-miss/hit and dashboard metric after Render deploy.
+- **Live test artifact:** M4 cold-miss/hit check used a dedicated `M4-Live-Check-20261225` eval team.
 
 ## Exact Contracts Kept
 - `POST /v1/chat/completions` (`Authorization: Bearer`, `stream: true`, `tools`, `"model": "auto"`)
