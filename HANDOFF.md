@@ -8,7 +8,8 @@
 - **Live test artifact:** M4 cold-miss/hit check used a dedicated `M4-Live-Check-20261225` eval team.
 - **G2 local benchmark:** `backend/benchmarks/g2_stream_load.py` completed 50/50 mocked SSE streams with zero external provider calls. Two final runs measured gateway-overhead p95 of 1,880.74 ms and 3,254.43 ms. Default SQLAlchemy pool trial completed 15/50 before pool-checkout timeouts; full runs use a benchmark-only pool size of 100. Target (<50 ms) is missed.
 - **Live rerun (2026-12-25):** M6 completed 5 cases × 2 prompt versions × 2 models (20 provider calls; 0 provider errors); v2 promoted. Accuracy: v1 Groq 100%, Gemini 80%; v2 both 100%. M8 `TMT-1002` returned 200 with `lookup_order`; no refund was issued.
-- **Dashboard judge access:** README documents arbitrary username and Render `DASHBOARD_PASSWORD`; the credential must be shared privately and is not committed.
+- **Dashboard access:** `DASHBOARD_PASSWORD` grants full control-plane access. Optional, distinct `DASHBOARD_VIEW_PASSWORD` is read-only and limited to `/dashboard` and `/api/metrics`; credentials are not committed.
+- **Dashboard viewer verification (2026-12-25):** View-only Basic Auth is rejected with `403` on every other route, including prompt/eval operations and public eval hooks. The viewer password also works when no admin password is configured. Backend suite: 32 passed.
 - **Dashboard login recheck (2026-12-25):** Updated the ignored local `.env` setting; live `/dashboard` and `/api/metrics` both returned 200 using username `admin`. Password value remains uncommitted.
 
 ## Exact Contracts Kept

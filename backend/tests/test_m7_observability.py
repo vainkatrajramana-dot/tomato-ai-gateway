@@ -38,6 +38,7 @@ async def m7_env(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-secret")
     monkeypatch.setenv("ENABLE_EVAL_HOOKS", "true")
     monkeypatch.setenv("DASHBOARD_PASSWORD", "test-dash-pass-123")
+    monkeypatch.setenv("DASHBOARD_VIEW_PASSWORD", "test-view-pass-123")
 
     get_settings.cache_clear()
     reset_provider_registry()
@@ -122,10 +123,49 @@ async def test_home_and_dashboard_password_protection(m7_env, monkeypatch):
     assert (await client.get("/dashboard", auth=("admin", "test-dash-pass-123"))).status_code == 200
     assert (await client.get("/api/metrics", auth=("admin", "test-dash-pass-123"))).status_code == 200
 
-    # Empty DASHBOARD_PASSWORD -> 503 (never falls back to hardcoded secret)
+    # No dashboard credentials configured -> 503 (never falls back to hardcoded secret)
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "")
+    monkeypatch.setenv("DASHBOARD_VIEW_PASSWORD", "")
+    get_settings.cache_clear()
+    assert (await client.get("/api/metrics")).status_code == 503
+
+
+async def test_view_password_is_limited_to_dashboard_and_metrics(m7_env, monkeypatch):
+    client, _ = m7_env
+    viewer = ("judge", "test-view-pass-123")
+    admin = ("admin", "test-dash-pass-123")
+
+    assert (await client.get("/dashboard", auth=viewer)).status_code == 200
+    assert (await client.get("/api/metrics", auth=viewer)).status_code == 200
+
+    denied_requests = [
+        ("GET", "/api/prompts", None),
+        ("GET", "/api/evals/datasets", None),
+        ("GET", "/api/prompts/example/active", None),
+        ("POST", "/api/prompts", {"name": "viewer-prompt", "system_template": "system"}),
+        ("POST", "/api/prompts/example/versions", {"system_template": "system"}),
+        ("POST", "/api/prompts/example/promote", {"version": 1}),
+        ("POST", "/api/prompts/example/render", {"variables": {}}),
+        ("POST", "/api/evals/datasets", {"name": "viewer-set", "cases": []}),
+        ("POST", "/api/evals/runs", {"prompt_name": "p", "dataset_name": "d", "versions": [1], "models": ["m"]}),
+        ("POST", "/api/eval/team", {"name": "viewer-team"}),
+        ("GET", "/api/eval/providers", None),
+    ]
+    for method, path, body in denied_requests:
+        response = await client.request(method, path, auth=viewer, json=body)
+        assert response.status_code == 403, (method, path, response.text)
+
+    admin_create = await client.post(
+        "/api/prompts",
+        auth=admin,
+        json={"name": "admin-prompt", "system_template": "system"},
+    )
+    assert admin_create.status_code == 201
+
     monkeypatch.setenv("DASHBOARD_PASSWORD", "")
     get_settings.cache_clear()
-    assert (await client.get("/api/metrics", auth=("admin", ""))).status_code == 503
+    assert (await client.get("/dashboard", auth=viewer)).status_code == 200
+    assert (await client.post("/api/prompts", auth=viewer, json={})).status_code == 403
 
 
 async def test_async_traces_pipeline_no_pii_or_keys(m7_env):

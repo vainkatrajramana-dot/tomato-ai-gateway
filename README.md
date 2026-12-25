@@ -5,7 +5,7 @@ AI gateway for Tomato with routing, fallback, budgets and tracing.
 OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · Scale (Round 2)**.
 
 > **Live Link:** https://tomato-ai-gateway-1egm.onrender.com
-> **Test logins — demo dashboard:** Open `/dashboard`; use `admin` (any username works) and the password configured as `DASHBOARD_PASSWORD` in Render. The live password is intentionally not committed; the project owner must share it with judges privately. If the variable is unset, the dashboard returns `503`.
+> **Test logins — dashboard:** Open `/dashboard`; use `admin` (any username works) and the password configured as `DASHBOARD_PASSWORD` in Render for full access. Optionally, configure a distinct `DASHBOARD_VIEW_PASSWORD` for read-only access to `/dashboard` and `/api/metrics`; it cannot access other endpoints. Passwords are intentionally not committed and should be shared privately. If neither variable is set, dashboard pages return `503`.
 
 ---
 
@@ -37,7 +37,7 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 - **M4:** `X-Tomato-Cache: HIT|MISS|BYPASS` on successful chat completions; hit rate is in `/api/metrics`.
 - **M5:** PII redaction, blocked topics, and JSON-schema repair apply on `POST /v1/chat/completions`.
 - **M6:** `GET, POST /api/prompts`; `POST /api/prompts/{name}/versions`; `GET /api/prompts/{name}/active`; `POST /api/prompts/{name}/render`; `POST /api/prompts/{name}/promote`; `GET, POST /api/evals/datasets`; `GET, POST /api/evals/runs`; `GET /api/evals/runs/{run_id}`.
-- **M7:** `GET /`; `GET /dashboard`; `GET /api/metrics`; `GET /api/providers/status`. Dashboard and metrics use HTTP Basic Auth.
+- **M7:** `GET /`; `GET /dashboard`; `GET /api/metrics`; `GET /api/providers/status`. Dashboard and metrics use HTTP Basic Auth. `DASHBOARD_PASSWORD` grants full dashboard/control-plane access; optional `DASHBOARD_VIEW_PASSWORD` is restricted to dashboard and metrics viewing.
 - **M8:** `GET /refund-agent`; `POST /api/agent/refunds` with `Authorization: Bearer <key>`; tools are exactly `lookup_order` and `issue_refund`.
 
 ### Latest Live M6 Results (5 Cases)
@@ -154,3 +154,4 @@ Expected: `MISS`, then `HIT`. Repeat with a different system prompt, model, or g
 | 2026-12-25 | Copilot SDK | Built and deployed M4 semantic cache with Gemini embeddings, team isolation, threshold/TTL, PII-redaction ordering, and trace-backed dashboard hit rate | Full suite (31 tests) passed; live identical Gemini requests returned `MISS` then `HIT` (200 each), and authenticated dashboard metrics showed the hit trace. |
 | 2026-12-25 | Copilot SDK | Audited live M1–M8 OpenAPI routes, auth gates, docs, and tracked Git history for secrets | All 23 live OpenAPI path/method pairs are documented; chat, SSE, chaos fallback, synthetic PII redaction, blocked-topic 403, budget 429, and auth probes passed. Secret-pattern scan found no matches in tracked files/history and no `.env` file in history. |
 | 2026-12-25 | Copilot SDK | Ran G2's local 50-stream mock benchmark; reran M6 with five cases and M8 with an ineligible order | 50/50 streams completed with zero provider calls; overhead p95 was 1,880.74–3,254.43 ms (50 ms target missed; pool/test limits documented above). M6 completed 4 comparisons/20 provider calls with zero errors and promoted v2. M8 `TMT-1002` returned 200 with no refund. |
+| 2026-12-25 | Copilot SDK | Added optional `DASHBOARD_VIEW_PASSWORD` with access restricted to `/dashboard` and `/api/metrics`; retained full `DASHBOARD_PASSWORD` control-plane access | Focused auth tests and complete backend suite passed (32 tests); no credentials added to repository. |

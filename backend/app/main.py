@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, List, Optional
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
@@ -81,6 +81,38 @@ app = FastAPI(
 )
 
 
+@app.middleware("http")
+async def restrict_view_password_scope(request: Request, call_next):
+    credentials = await _basic_auth(request)
+    settings = get_settings()
+    is_admin = bool(
+        credentials
+        and settings.dashboard_password
+        and secrets.compare_digest(
+            credentials.password, settings.dashboard_password
+        )
+    )
+    is_viewer = bool(
+        credentials
+        and settings.dashboard_view_password
+        and secrets.compare_digest(
+            credentials.password, settings.dashboard_view_password
+        )
+    )
+    if (
+        is_viewer
+        and not is_admin
+        and request.url.path not in {"/dashboard", "/api/metrics"}
+    ):
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": "View-only dashboard credentials are limited to dashboard viewing."
+            },
+        )
+    return await call_next(request)
+
+
 async def authenticate_api_key(
     authorization: Optional[str] = Header(default=None),
     db: AsyncSession = Depends(get_db),
@@ -122,20 +154,56 @@ async def authenticate_api_key(
 def require_dashboard_auth(
     credentials: Optional[HTTPBasicCredentials] = Depends(_basic_auth),
 ) -> str:
-    """Protect /dashboard and /api/metrics with DASHBOARD_PASSWORD env variable."""
-    expected = get_settings().dashboard_password
+    """Require the full dashboard password for control-plane operations."""
+    settings = get_settings()
+    expected = settings.dashboard_password
+    if credentials and expected and secrets.compare_digest(credentials.password, expected):
+        return credentials.username
+    if (
+        credentials
+        and settings.dashboard_view_password
+        and secrets.compare_digest(
+            credentials.password, settings.dashboard_view_password
+        )
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="View-only dashboard credentials cannot modify platform state.",
+        )
     if not expected:
         raise HTTPException(
             status_code=503,
             detail="DASHBOARD_PASSWORD is not configured on this server.",
         )
-    if credentials is None or not secrets.compare_digest(credentials.password, expected):
+    raise HTTPException(
+        status_code=401,
+        detail="Authentication required",
+        headers={"WWW-Authenticate": 'Basic realm="Tomato AI Dashboard"'},
+    )
+
+
+def require_dashboard_view_auth(
+    credentials: Optional[HTTPBasicCredentials] = Depends(_basic_auth),
+) -> str:
+    """Allow dashboard viewing with either the full or view-only password."""
+    settings = get_settings()
+    if credentials:
+        for expected in (
+            settings.dashboard_password,
+            settings.dashboard_view_password,
+        ):
+            if expected and secrets.compare_digest(credentials.password, expected):
+                return credentials.username
+    if not settings.dashboard_password and not settings.dashboard_view_password:
         raise HTTPException(
-            status_code=401,
-            detail="Authentication required",
-            headers={"WWW-Authenticate": 'Basic realm="Tomato AI Dashboard"'},
+            status_code=503,
+            detail="Dashboard passwords are not configured on this server.",
         )
-    return credentials.username
+    raise HTTPException(
+        status_code=401,
+        detail="Authentication required",
+        headers={"WWW-Authenticate": 'Basic realm="Tomato AI Dashboard"'},
+    )
 
 
 def _require_eval_hooks() -> None:
@@ -453,7 +521,7 @@ async def providers_status() -> Dict[str, Any]:
 
 @app.get("/api/metrics")
 async def api_metrics(
-    _user: str = Depends(require_dashboard_auth),
+    _user: str = Depends(require_dashboard_view_auth),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Password-protected JSON metrics: p50/p95 latency, error rate, spend by team."""
@@ -470,7 +538,7 @@ async def api_metrics(
 
 @app.get("/dashboard", response_class=HTMLResponse)
 async def dashboard(
-    _user: str = Depends(require_dashboard_auth),
+    _user: str = Depends(require_dashboard_view_auth),
     db: AsyncSession = Depends(get_db),
 ) -> str:
     """Password-protected observability dashboard."""
