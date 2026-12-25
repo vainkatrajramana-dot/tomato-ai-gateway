@@ -5,7 +5,7 @@ AI gateway for Tomato with routing, fallback, budgets and tracing.
 OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · Scale (Round 2)**.
 
 > **Live Link:** https://tomato-ai-gateway-1egm.onrender.com
-> **Test logins — dashboard:** Open `/dashboard`; use `admin` (any username works) and the password configured as `DASHBOARD_PASSWORD` in Render for full access. Optionally, configure a distinct `DASHBOARD_VIEW_PASSWORD` for read-only access to `/dashboard` and `/api/metrics`; it cannot access other endpoints. Passwords are intentionally not committed and should be shared privately. If neither variable is set, dashboard pages return `503`.
+> **Test logins — dashboard:** Open `/dashboard`; use username `admin` and the password configured as `DASHBOARD_PASSWORD` in Render for full access. For read-only access, use username `admin` and the password configured as `DASHBOARD_VIEW_PASSWORD`; it should be distinct from the full-access password and is limited to `/dashboard` and `/api/metrics`. Password values are intentionally not committed; share them privately. If neither variable is set, dashboard pages return `503`.
 
 ---
 
@@ -155,3 +155,4 @@ Expected: `MISS`, then `HIT`. Repeat with a different system prompt, model, or g
 | 2026-12-25 | Copilot SDK | Audited live M1–M8 OpenAPI routes, auth gates, docs, and tracked Git history for secrets | All 23 live OpenAPI path/method pairs are documented; chat, SSE, chaos fallback, synthetic PII redaction, blocked-topic 403, budget 429, and auth probes passed. Secret-pattern scan found no matches in tracked files/history and no `.env` file in history. |
 | 2026-12-25 | Copilot SDK | Ran G2's local 50-stream mock benchmark; reran M6 with five cases and M8 with an ineligible order | 50/50 streams completed with zero provider calls; overhead p95 was 1,880.74–3,254.43 ms (50 ms target missed; pool/test limits documented above). M6 completed 4 comparisons/20 provider calls with zero errors and promoted v2. M8 `TMT-1002` returned 200 with no refund. |
 | 2026-12-25 | Copilot SDK | Added optional `DASHBOARD_VIEW_PASSWORD` with access restricted to `/dashboard` and `/api/metrics`; retained full `DASHBOARD_PASSWORD` control-plane access | Focused auth tests and complete backend suite passed (32 tests); no credentials added to repository. |
+| 2026-12-25 | Copilot SDK | Documented the view-only login using the configured environment variable, without publishing its value | Live check failed least-privilege expectation: `/dashboard` returned 200 but prompt creation returned 201, not 403. Deployment access configuration needs correction; no live pass claimed. |
