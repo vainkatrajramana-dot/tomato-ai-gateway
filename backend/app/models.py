@@ -102,6 +102,22 @@ class Trace(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow, index=True)
 
 
+class SemanticCacheEntry(Base):
+    """M4 cache stores only redacted-query embeddings and successful responses."""
+
+    __tablename__ = "semantic_cache_entries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    team_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    embedding: Mapped[List[float]] = mapped_column(JSON, nullable=False)
+    response_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    resolved_provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    resolved_model: Mapped[str] = mapped_column(String(100), nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow, index=True)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime, index=True, nullable=False)
+
+
 class Prompt(Base):
     """M6 Versioned prompt registry entry (promote versions live without redeploy)."""
 

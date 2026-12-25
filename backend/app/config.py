@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -30,6 +31,12 @@ class Settings(BaseSettings):
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     gemini_fast_model: str = "gemini-3.5-flash-lite"
     gemini_quality_model: str = "gemini-3.8-flash"
+    gemini_embedding_model: str = "gemini-embedding-2"
+
+    # M4 Semantic Cache
+    semantic_cache_enabled: bool = True
+    semantic_cache_threshold: float = Field(default=0.92, ge=0.0, le=1.0)
+    semantic_cache_ttl_seconds: int = Field(default=300, ge=1)
 
     # M2 Resilience & Circuit Breaker
     request_timeout_sec: float = 30.0

@@ -20,7 +20,7 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 | **M3** | Budgets & rate limits (per-team ₹/tokens, per-key RPM, 429s) | Verified live | Live Render tests passed: `db_backend: "postgres"`, `state_backend: "redis"`, INR `429`, token `429`, RPM `429` (`Retry-After`), exact token match (`117`) on chat & streaming. |
 | **M7** | Observability (async trace pipeline + dashboard) | Live (`401` auth verified) | `trace_backend: "redis_streams"`, `/` returns `200`, `/dashboard` & `/api/metrics` return `401` without password. Sent 4 live requests (`M7-Live-Check`); refresh `/dashboard` to confirm count. |
 | **M6** | Prompt registry & evals (v1 vs v2 across 2 models, promote live) | Verified live | Live prompt v1/v2 creation, one-case eval across `openai/gpt-oss-20b` and `gemini-3.5-flash-lite` (4 comparisons, 0 provider errors), and promotion to v2 passed. |
-| **M4** | Semantic cache (embeddings, threshold, TTL, team isolation) | ⏳ Pending | Step 8 |
+| **M4** | Semantic cache (embeddings, threshold, TTL, team isolation) | Implemented; live deploy pending | Gemini `gemini-embedding-2` embeddings run only after M5 PII redaction. Matching is scoped by team, requested/resolved model, exact system prompt, routing policy, and generation settings. Default cosine threshold `0.92`; default TTL `300s`. Tool calls, multi-turn, personal/time-sensitive prompts, streams, and failed completions bypass storage. Dashboard cache-hit rate uses M7 traces. |
 | **M8** | Refund-resolution reference agent through gateway | Live verified | Real-provider local tool rounds passed for Groq and Gemini, including Gemini thought signatures. Live `/api/agent/refunds` returned 200 for `TMT-1001` and `TMT-1002`; a repeated `TMT-1001` lookup made no second refund action. |
 | **G1–G3** | Admin UI, 50-stream load test, shadow traffic | ⏳ Pending | After M8 |
 | **Bonus** | MCP server, Hindi PII, A/B routing | ⏳ Pending | After M8 |
@@ -38,8 +38,11 @@ OpenAI-compatible internal LLM gateway built step-by-step for **AI Engineer · S
 - `GET /api/providers/status` — live circuit breaker state and rolling EWMA latency per provider
 - `GET /refund-agent` — simple refund-resolution web page (enter a team API key)
 - `POST /api/agent/refunds` — refund agent, authenticated with `Authorization: Bearer <key>`; tools: `lookup_order`, `issue_refund`
+- `X-Tomato-Cache` — successful completion indicates `HIT`, `MISS`, or `BYPASS`
 
 The demo orders are `TMT-1001` (delivered/refundable), `TMT-1002` (still preparing), and `TMT-1003` (already refunded). Refund execution checks the order state in the mock database; every model turn runs through `/v1/chat/completions`, so gateway limits and dashboard tracing apply.
+
+M4 uses the existing `GEMINI_API_KEY` for the Gemini `embedContent` API. Optional environment settings: `SEMANTIC_CACHE_ENABLED` (default `true`), `SEMANTIC_CACHE_THRESHOLD` (default `0.92`), `SEMANTIC_CACHE_TTL_SECONDS` (default `300`), and `GEMINI_EMBEDDING_MODEL` (default `gemini-embedding-2`). Embedding outages bypass caching and continue through the existing gateway; unsuccessful model responses are never cached.
 
 ---
 
@@ -75,6 +78,31 @@ The demo orders are `TMT-1001` (delivered/refundable), `TMT-1002` (still prepari
    .\.venv\Scripts\pytest.exe -v
    ```
 
+## How to Try M4 (Judge Steps)
+
+Use the live gateway with a new eval team so its first request is a cold miss. The API key remains in the current PowerShell session and is not printed:
+
+```powershell
+$base = "https://tomato-ai-gateway-1egm.onrender.com"
+$team = Invoke-RestMethod -Method Post -Uri "$base/api/eval/team" -ContentType "application/json" -Body '{"name":"M4-Judge-Check"}'
+$key = $team.api_key
+$headers = @{ Authorization = "Bearer $key" }
+$body = @{
+  model = "gemini-3.5-flash-lite"
+  messages = @(
+    @{ role = "system"; content = "Answer briefly." }
+    @{ role = "user"; content = "Best way to store fresh basil leaves" }
+  )
+  temperature = 0.2
+} | ConvertTo-Json -Depth 10 -Compress
+$first = Invoke-WebRequest -Method Post -Uri "$base/v1/chat/completions" -Headers $headers -ContentType "application/json" -Body $body
+$second = Invoke-WebRequest -Method Post -Uri "$base/v1/chat/completions" -Headers $headers -ContentType "application/json" -Body $body
+$first.Headers["X-Tomato-Cache"]
+$second.Headers["X-Tomato-Cache"]
+```
+
+Expected: `MISS`, then `HIT`. Repeat with a different system prompt, model, or generation setting to verify it misses. Open `/dashboard` and check **Cache Hit Rate**; it is protected by the configured `DASHBOARD_PASSWORD`. Cache hits are team-isolated and expire after the configured TTL.
+
 ---
 
 ## AI Usage Log
@@ -95,3 +123,4 @@ The demo orders are `TMT-1001` (delivered/refundable), `TMT-1002` (still prepari
 | 2026-12-24 | Copilot SDK | Verified live M6 prompt versioning, 2-model eval, and v2 promotion; attempted live M8 sample-order flow | M6 passed (4 comparisons, 0 provider errors); M8 page returned 200 but agent endpoint returned 500 twice. |
 | 2026-12-24 | Copilot SDK | Reproduced M8 tool flows locally with real Groq/Gemini providers and hardened the agent | Direct two-turn tool handoffs passed; Gemini thought signatures were preserved. Unexpected M8 failures now return 502 instead of 500, and concurrent duplicate refunds are blocked. |
 | 2026-12-24 | Copilot SDK | Verified M8 live after session and duplicate-refund fixes | Live `TMT-1001` and `TMT-1002` both returned 200; repeated `TMT-1001` made no second refund action. |
+| 2026-12-25 | Copilot SDK | Built M4 semantic cache with Gemini embeddings, team isolation, threshold/TTL, PII-redaction ordering, and trace-backed dashboard hit rate | Full suite (31 tests) and live Gemini embedding API check passed; Render live cache verification pending deploy. |

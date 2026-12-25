@@ -42,6 +42,13 @@ from app.refund_agent import TOOLS as REFUND_TOOLS
 from app.refund_agent import execute_tool as execute_refund_tool
 from app.router import open_routed_stream, route_chat_completion
 from app.security import generate_api_key, hash_api_key
+from app.semantic_cache import (
+    cache_fingerprint,
+    embed_query,
+    extract_cache_query,
+    find_cache_hit,
+    store_cache_entry,
+)
 from app.state_store import get_state_store
 from app.traces import compute_dashboard_metrics, get_trace_pipeline
 
@@ -987,6 +994,78 @@ async def chat_completions(
         "X-Tomato-PII-Categories": ",".join(pii_categories),
     }
 
+    semantic_settings = get_settings()
+    cache_embedding: Optional[List[float]] = None
+    cache_key = ""
+    cache_status = "BYPASS"
+    cache_query = (
+        extract_cache_query(sanitized_messages)
+        if semantic_settings.semantic_cache_enabled
+        and not is_stream
+        and not sanitized_payload.get("tools")
+        and sanitized_payload.get("tool_choice") in (None, "none")
+        else None
+    )
+    if cache_query is not None:
+        user_text, system_prompt = cache_query
+        cache_key = cache_fingerprint(
+            requested_model, policy, system_prompt, sanitized_payload
+        )
+        try:
+            cache_embedding = await embed_query(user_text)
+            ewma = {
+                provider: await get_state_store().get_latency(provider)
+                for provider in registry.configured_providers()
+            }
+            candidates = [
+                (spec.provider, spec.model)
+                for spec in registry.rank_candidates(requested_model, policy, ewma)
+            ]
+            cached = await find_cache_hit(
+                db,
+                team_id=team.id,
+                fingerprint=cache_key,
+                embedding=cache_embedding,
+                candidates=candidates,
+                threshold=semantic_settings.semantic_cache_threshold,
+            )
+            cache_status = "MISS"
+            if cached is not None:
+                cached_response = json.loads(json.dumps(cached.response_json))
+                cached_response["id"] = f"chatcmpl-cache-{uuid.uuid4().hex}"
+                total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+                _emit_trace(
+                    request_id=request_id,
+                    team=team,
+                    route_policy=policy,
+                    requested_model=requested_model,
+                    resolved_provider=cached.resolved_provider,
+                    resolved_model=cached.resolved_model,
+                    latency_ms=total_ms,
+                    cache_hit=True,
+                    pii_redacted_count=pii_count,
+                    status_code=200,
+                    sanitized_prompt_preview=last_preview,
+                )
+                return JSONResponse(
+                    status_code=200,
+                    content=cached_response,
+                    headers={
+                        **guardrail_headers,
+                        "X-Tomato-Cache": "HIT",
+                        "X-Tomato-Cache-Similarity-Threshold": str(
+                            semantic_settings.semantic_cache_threshold
+                        ),
+                    },
+                )
+        except Exception as exc:
+            cache_embedding = None
+            cache_status = "BYPASS"
+            logger.warning(
+                "semantic_cache_unavailable error_type=%s; bypassing cache",
+                type(exc).__name__,
+            )
+
     if is_stream and not needs_schema_check:
         try:
             (
@@ -1100,6 +1179,7 @@ async def chat_completions(
                 "X-Tomato-Fallback-Chain": ",".join(chain),
                 "X-Tomato-Chaos-Triggered": str(chaos_triggered).lower(),
                 "X-Tomato-Schema-Repaired": "false",
+                "X-Tomato-Cache": "BYPASS",
                 **guardrail_headers,
             },
         )
@@ -1257,6 +1337,22 @@ async def chat_completions(
         db, team.id, total_prompt_tokens, total_completion_tokens, total_cost_inr
     )
 
+    choices = outcome.result.response_json.get("choices") or []
+    has_tool_calls = any(
+        bool((choice.get("message") or {}).get("tool_calls"))
+        for choice in choices
+    )
+    if cache_embedding is not None and not has_tool_calls:
+        await store_cache_entry(
+            AsyncSessionLocal,
+            team_id=team.id,
+            fingerprint=cache_key,
+            embedding=cache_embedding,
+            response_json=outcome.result.response_json,
+            resolved_provider=outcome.result.provider,
+            resolved_model=outcome.result.model,
+        )
+
     total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
     _emit_trace(
         request_id=request_id,
@@ -1291,6 +1387,7 @@ async def chat_completions(
         "X-Tomato-Completion-Tokens": str(total_completion_tokens),
         "X-Tomato-Total-Tokens": str(total_prompt_tokens + total_completion_tokens),
         "X-Tomato-Cost-Inr": f"{total_cost_inr:.6f}",
+        "X-Tomato-Cache": cache_status,
         **guardrail_headers,
     }
 

@@ -4,9 +4,9 @@ This document grows step-by-step as each requirement is built. It always reflect
 
 ---
 
-## Current Architecture (M1–M8 implemented locally; M4 pending)
+## Current Architecture (M1–M8 implemented locally; M4 live verification pending)
 
-**Live verification (2026-12-24):** M6 prompt versioning, a two-model eval, and promotion to v2 passed. M8 live `/api/agent/refunds` returned 200 for `TMT-1001` and `TMT-1002`; real-provider local tool rounds pass for Groq and Gemini, including Gemini thought signatures. Failures return clear 502 responses and mock refunds are protected from duplicate mutation.
+**Live verification:** M6 prompt versioning, two-model eval, and promotion passed; M8 live refund checks passed for `TMT-1001` and `TMT-1002`. M4 code and tests pass locally; its live deployment is pending.
 
 ```mermaid
 flowchart LR
@@ -15,7 +15,11 @@ flowchart LR
   GW -->|"SHA-256 key + policy + budget"| DB[("SQLite (local)\nNeon Postgres (prod)")]
   GW --> Limits["M3 Limits & Budgets\nRPM (Redis) + INR/Token Caps"]
   Limits --> Guard["M5 Guardrails\nPII Redact + Blocked Topics"]
-  Guard --> Router["Router\n(cheapest / fastest / best_quality)"]
+  Guard --> Cache["M4 Semantic Cache\nGemini Embedding + Threshold/TTL"]
+  Cache --> Router["Router\n(cheapest / fastest / best_quality)"]
+  Cache -->|"Team-scoped HIT"| Reply["OpenAI-compatible response"]
+  Cache <--> CacheDB[("semantic_cache_entries\nteam + fingerprint + embedding + expiry")]
+  Embed["Gemini embedContent"] --> Cache
   Router <--> CB["Circuit Breaker + EWMA Latency\n(in-memory local / Redis prod)"]
   Router -->|"Primary or Fallback"| Groq["Groq API"]
   Router -->|"Primary or Fallback"| Gemini["Google Gemini API"]
@@ -31,23 +35,18 @@ flowchart LR
 ```
 
 ### Remaining Planned Addition
-- **Step 3:** Deploy live on Render + Neon/Supabase Postgres + Upstash Redis.
-- **Step 4 (M5):** PII redaction (phone, email, Aadhaar, PAN), blocked topics, JSON schema repair retry.
-- **Step 5 (M3):** Per-key RPM + per-team token/₹ budget checks.
-- **Step 6 (M7):** Async trace pipeline (`Gateway -> Redis Streams -> Trace Worker -> Postgres`).
-- **Step 7 (M6):** Prompt registry + eval runner.
-- **Step 8 (M4):** Semantic cache (`pgvector` + team isolation).
-- **M8 (implemented):** The refund agent uses the existing gateway data-plane handler for every LLM turn; mock order tools enforce eligibility before issuing a refund. Calls follow the standard M7 trace path.
+- G1–G3: Admin UI, load test, and shadow traffic.
 
 ---
 
-## Data Model (Current — M2)
+## Data Model (Current — M4)
 
 | Table | Purpose | Key Columns |
 | :--- | :--- | :--- |
 | `teams` | Product teams, routing policy, stored limits | `id`, `name`, `slug`, `routing_policy`, `budget_inr`, `token_budget`, `blocked_topics`, `created_at` |
 | `api_keys` | Per-team Bearer keys (SHA-256 hash only) | `id`, `team_id`, `name`, `key_hash`, `key_prefix`, `rpm_limit`, `is_active`, `created_at` |
 | `traces` | Sanitized per-request observability traces | `request_id`, `team_id`, `route_policy`, `resolved_provider`, `total_tokens`, `cost_inr`, `latency_ms`, `cache_hit`, `fallback_used`, `status_code`, `created_at` |
+| `semantic_cache_entries` | M4 team-isolated successful completions; stores vectors, not raw prompt text | `team_id`, `fingerprint`, `embedding`, `response_json`, `resolved_provider`, `resolved_model`, `expires_at` |
 | `prompts` & `prompt_versions` | Versioned prompts with `{{variables}}` & active flag | `name`, `active_version`, `version`, `system_template`, `user_template`, `variables`, `is_active` |
 | `eval_datasets` & `eval_runs` | Eval test cases & background v1-vs-v2 comparison results | `prompt_name`, `dataset_name`, `versions`, `models`, `status`, `summary`, `details` |
 
@@ -86,3 +85,4 @@ stateDiagram-v2
 7. **Streaming + `json_schema` buffering:** Normal streams pass chunks through live. When `response_format.type == "json_schema"` is sent with `stream: true`, the gateway buffers the JSON response so invalid JSON can be repaired (1 retry max) before emitting valid SSE chunks. For Groq, `json_schema` is downgraded to `json_object` upstream while the gateway enforces full JSON-schema validation.
 8. **M3 Budgets & Streaming Usage:** Budgets are checked before consuming an RPM slot (`429` with `Retry-After`). Token counts come strictly from provider responses (including Groq's `x_groq.usage` on streams and both calls during a schema repair retry), written atomically via SQL `UPDATE`. Streaming writes usage with a fresh `AsyncSessionLocal()` in `finally:` so the closed request session is never reused.
 9. **M7 Hot Path Boundary & Trace Privacy:** The hot path ends immediately after returning the response/SSE and firing `publish_background()` (`XADD` onto Redis Streams `tomato:traces`). A background consumer group batch-inserts into Postgres/SQLite so trace writes never block requests. Only PII-redacted previews are stored — never raw PII or API keys. Dashboard fails closed (`503`) when `DASHBOARD_PASSWORD` is unset.
+10. **M4 Semantic Cache:** M5 redacts PII before Gemini embedding. Cache scope fingerprints requested model, routing policy, exact system prompt, generation settings, and embedding model; team ID is independently enforced in the DB query. Only single-turn, non-tool, non-streaming, non-personal, non-time-sensitive successful completions are cached. Gemini/API or cache-store errors bypass cache without blocking the normal gateway path. `Trace.cache_hit` feeds the existing dashboard hit-rate KPI.
