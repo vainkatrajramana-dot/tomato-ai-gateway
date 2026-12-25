@@ -272,17 +272,34 @@ async def resolve_refund(
 
         for _ in range(4):
             stage = "gateway_turn"
-            response = await chat_completions(
-                {
-                    "model": "auto",
-                    "messages": messages,
-                    "tools": REFUND_TOOLS,
-                    "tool_choice": "auto",
-                },
-                auth=auth,
-                db=db,
-                x_tomato_chaos=None,
-            )
+            async with AsyncSessionLocal() as gateway_db:
+                fresh_auth = (
+                    await gateway_db.execute(
+                        select(ApiKey, Team)
+                        .join(Team, Team.id == ApiKey.team_id)
+                        .where(ApiKey.id == auth[1].id, ApiKey.is_active.is_(True))
+                    )
+                ).first()
+                if fresh_auth is None:
+                    raise HTTPException(
+                        status_code=502,
+                        detail={
+                            "error": "Refund agent team credentials became unavailable.",
+                            "stage": "gateway_turn",
+                        },
+                    )
+                fresh_api_key, fresh_team = fresh_auth
+                response = await chat_completions(
+                    {
+                        "model": "auto",
+                        "messages": messages,
+                        "tools": REFUND_TOOLS,
+                        "tool_choice": "auto",
+                    },
+                    auth=(fresh_team, fresh_api_key),
+                    db=gateway_db,
+                    x_tomato_chaos=None,
+                )
             if not isinstance(response, JSONResponse):
                 raise HTTPException(
                     status_code=502,
