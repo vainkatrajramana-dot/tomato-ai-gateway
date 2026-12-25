@@ -8,6 +8,7 @@ import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
@@ -289,6 +290,22 @@ async def resolve_refund(
                         },
                     )
                 fresh_api_key, fresh_team = fresh_auth
+                team_snapshot = SimpleNamespace(
+                    id=fresh_team.id,
+                    name=fresh_team.name,
+                    slug=fresh_team.slug,
+                    routing_policy=fresh_team.routing_policy,
+                    blocked_topics=list(fresh_team.blocked_topics or []),
+                    budget_inr=fresh_team.budget_inr,
+                    spent_inr=fresh_team.spent_inr,
+                    token_budget=fresh_team.token_budget,
+                    spent_tokens=fresh_team.spent_tokens,
+                )
+                api_key_snapshot = SimpleNamespace(
+                    id=fresh_api_key.id,
+                    key_prefix=fresh_api_key.key_prefix,
+                    rpm_limit=fresh_api_key.rpm_limit,
+                )
                 response = await chat_completions(
                     {
                         "model": "auto",
@@ -296,7 +313,7 @@ async def resolve_refund(
                         "tools": REFUND_TOOLS,
                         "tool_choice": "auto",
                     },
-                    auth=(fresh_team, fresh_api_key),
+                    auth=(team_snapshot, api_key_snapshot),
                     db=gateway_db,
                     x_tomato_chaos=None,
                 )
