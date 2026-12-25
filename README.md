@@ -106,6 +106,17 @@ Gateway overhead is calculated per request as local request-to-`[DONE]` wall tim
 
 Both runs miss the brief's 50 ms target; the large run-to-run spread is material. An initial run with the default SQLAlchemy pool (5 connections + 10 overflow) completed only 15/50 before pool-checkout timeouts. The reported full-burst runs raise the test-only SQLite pool to 100, so they do not measure that default pool bottleneck. This in-process SQLite result is not a Render/Postgres/Redis capacity test and does not include TLS, proxy, or real-provider behavior; repeat on the deployment before treating it as production latency.
 
+ ## How to Try the Refund Agent (Judge Steps)
+ 1. Create a test key in PowerShell:
+
+```powershell
+(Invoke-RestMethod -Method Post -Uri "https://tomato-ai-gateway-1egm.onrender.com/api/eval/team" -ContentType "application/json" -Body "{}").api_key
+```
+
+2. Open https://tomato-ai-gateway-1egm.onrender.com/refund-agent
+3. Paste the key, enter order `TMT-1001`, and type: My delivered order was incomplete.
+4. Click **Resolve refund**. If this order was already refunded, the agent may say so.
+   
 ## How to Try M4 (Judge Steps)
 
 Use the live gateway with a new eval team so its first request is a cold miss. The API key remains in the current PowerShell session and is not printed:
